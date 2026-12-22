@@ -53,7 +53,6 @@ export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PRO
 export PYTHONPATH=$(pwd)
 
 export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/
-JEMALLOC_PATH=$(pkg-config --variable=libdir jemalloc)/libjemalloc.so
 
 PY=python3
 
@@ -326,6 +325,13 @@ fi
 if [[ "$SERVICE_SELECTED" -eq 0 ]]; then
   START_RAGFLOW=1
   START_TASK_EXECUTOR=1
+fi
+
+if [[ "$START_TASK_EXECUTOR" -eq 1 && "${API_PROXY_SCHEME}" != "go" ]]; then
+  if ! JEMALLOC_PATH=$(pkg-config --variable=libdir jemalloc)/libjemalloc.so; then
+    echo "Python task executor requires pkg-config and jemalloc development files." >&2
+    exit 1
+  fi
 fi
 
 if [[ "$START_RAGFLOW" -eq 1 ]]; then

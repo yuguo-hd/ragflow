@@ -40,17 +40,17 @@ REDIS_PASSWORD=infini_rag_flow
 
 ## 启动四个服务
 
-命令使用独立的 Compose 项目名 `ragflow0273-dev`，为四个依赖服务创建独立的数据卷，端口仅绑定到本机回环地址。项目名不能隔离宿主机端口。如有冲突，修改下方相应端口和宿主机配置。
+命令使用独立的 Compose 项目名 `ragflow-dev`，为四个依赖服务创建独立的数据卷，端口仅绑定到本机回环地址。项目名不能隔离宿主机端口。如有冲突，修改下方相应端口和宿主机配置。
 
 ```bash
-ES_PORT=127.0.0.1:1200 \
-EXPOSE_MYSQL_PORT=127.0.0.1:3306 \
-MINIO_PORT=127.0.0.1:9000 \
-MINIO_CONSOLE_PORT=127.0.0.1:9001 \
-REDIS_PORT=127.0.0.1:6379 \
+ES_PORT=0.0.0.0:1200 \
+EXPOSE_MYSQL_PORT=0.0.0.0:3306 \
+MINIO_PORT=0.0.0.0:9000 \
+MINIO_CONSOLE_PORT=0.0.0.0:9001 \
+REDIS_PORT=0.0.0.0:6379 \
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow0273-dev \
+  -p ragflow-dev \
   up -d --wait es01 mysql minio redis
 ```
 
@@ -59,7 +59,7 @@ docker compose --env-file docker/.env \
 ```bash
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow0273-dev ps
+  -p ragflow-dev ps
 
 # 输入 ELASTIC_PASSWORD，成功时返回集群信息
 curl -fsS -u elastic http://127.0.0.1:1200/
@@ -67,23 +67,20 @@ curl -fsS -u elastic http://127.0.0.1:1200/
 # 输入 MYSQL_PASSWORD，成功时返回 rag_flow
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow0273-dev exec mysql \
+  -p ragflow-dev exec mysql \
   mysql -h 127.0.0.1 -u root -p -D rag_flow -e 'SELECT DATABASE();'
 
 # 输入 REDIS_PASSWORD，成功时返回 PONG
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow0273-dev exec redis redis-cli --askpass -n 1 ping
+  -p ragflow-dev exec redis redis-cli --askpass -n 1 ping
 ```
 
 用 `MINIO_USER` 和 `MINIO_PASSWORD` 登录 [对象存储控制台](http://127.0.0.1:9001)。Python 使用 `9000` 端口访问 S3 API。
 
 ## 准备 Python 环境和运行资源
 
-[后端启动脚本](../docker/launch_backend_service.sh) 通过 `pkg-config` 查找 jemalloc，并为 Worker 预加载它。即使只启动 API，脚本也会执行这项检查。Ubuntu 上可用 `sudo apt-get install pkg-config libjemalloc-dev` 安装。先确认下方第一条命令输出库目录，否则启动脚本会在读取 `docker/.env` 后退出。
-
 ```bash
-pkg-config --variable=libdir jemalloc
 uv sync --python 3.13 --frozen
 mkdir -p ragflow_deps/nltk_data
 
@@ -121,6 +118,8 @@ curl -i http://127.0.0.1:9380/api/v1/system/healthz
 
 ### 终端 2 按需启动 Worker
 
+[后端启动脚本](../docker/launch_backend_service.sh) 仅在启动 Python Worker 时通过 `pkg-config` 查找 jemalloc 并预加载它。Ubuntu 上可用 `sudo apt-get install pkg-config libjemalloc-dev` 安装，再用 `pkg-config --variable=libdir jemalloc` 确认能输出库目录。
+
 调试上传后的解析、切片或向量化时，等 API 就绪后启动 [Worker](../rag/svr/task_executor.py)。只调接口或查询已有知识库时可跳过。
 
 ```bash
@@ -138,7 +137,7 @@ uv run --no-sync bash docker/launch_backend_service.sh task_executor
 ```bash
 cd web
 npm install
-API_PROXY_SCHEME=python npm run dev -- --host 127.0.0.1 --port 9222 --strictPort
+API_PROXY_SCHEME=python npm run dev -- --host 0.0.0.0 --port 9222 --strictPort
 ```
 
 浏览器打开 `http://127.0.0.1:9222`。Vite 的 `python` 代理已将 `/api` 和 `/v1` 转发到 `127.0.0.1:9380`。管理接口 `/api/v1/admin` 转发到 `127.0.0.1:9381`，调试管理页时可从源码根目录运行 `uv run --no-sync bash docker/launch_backend_service.sh admin`。[Vite 代理配置](../web/vite.config.ts)
@@ -158,7 +157,7 @@ API_PROXY_SCHEME=python NODE_OPTIONS=--max-old-space-size=8192 \
   VITE_BUILD_SOURCEMAP=false VITE_MINIFY=esbuild npm run build
 
 API_PROXY_SCHEME=python npm run preview -- \
-  --host 127.0.0.1 --port 4173 --strictPort
+  --host 0.0.0.0 --port 4173 --strictPort
 ```
 
 浏览器打开 `http://127.0.0.1:4173` 预览。预览服务器沿用开发模式的 API 代理规则，保持 Python API 运行即可联调。用 `curl -fsS http://127.0.0.1:4173/api/v1/system/ping` 验证代理。
@@ -170,5 +169,5 @@ API_PROXY_SCHEME=python npm run preview -- \
 ```bash
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow0273-dev down
+  -p ragflow-dev down
 ```

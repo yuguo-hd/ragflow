@@ -37,7 +37,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 def _load_exesql_module():
     with pytest.MonkeyPatch.context() as mp:
-        for name in ("pandas", "psycopg2", "pyodbc", "pymysql"):
+        mp.setitem(sys.modules, "pyodbc", None)  # Only MSSQL needs ODBC.
+        for name in ("pandas", "psycopg2", "pymysql"):
             if name not in sys.modules:
                 mod = types.ModuleType(name)
                 mod.connect = lambda *a, **k: None

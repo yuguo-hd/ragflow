@@ -26,7 +26,6 @@ from decimal import Decimal
 import pandas as pd
 import pymysql
 import psycopg2
-import pyodbc
 from agent.tools.base import ToolParamBase, ToolBase, ToolMeta
 from common.connection_utils import timeout
 from common.ssrf_guard import assert_host_is_safe
@@ -150,6 +149,8 @@ class ExeSQL(ToolBase, ABC):
         elif self._param.db_type == "postgres":
             db = psycopg2.connect(dbname=self._param.database, user=self._param.username, host=safe_host, port=self._param.port, password=self._param.password)
         elif self._param.db_type == "mssql":
+            import pyodbc
+
             conn_str = (
                 r"DRIVER={ODBC Driver 17 for SQL Server};"
                 r"SERVER=" + safe_host + "," + str(self._param.port) + ";"

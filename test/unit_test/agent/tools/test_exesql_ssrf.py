@@ -53,7 +53,7 @@ _fake_pymysql = _RecordingPyMySQL()
 
 def _load_exesql_module():
     # Stub the heavy drivers and the agent base so the module imports cleanly.
-    for name in ("pandas", "psycopg2", "pyodbc"):
+    for name in ("pandas", "psycopg2"):
         mod = types.ModuleType(name)
         mod.connect = lambda *a, **k: None
         sys.modules.setdefault(name, mod)
