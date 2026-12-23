@@ -21,3 +21,32 @@
   --host 0.0.0.0 \
   --port 18080
 ```
+
+```sh
+cd "$HOME/Models/google/embedding-gemma-2"
+export GEMMA_API_KEY="123456"     
+uv run --locked server.py --host 0.0.0.0 --port 8000
+```
+
+
+ES_PORT=0.0.0.0:1200 \
+EXPOSE_MYSQL_PORT=0.0.0.0:3306 \
+MINIO_PORT=0.0.0.0:9000 \
+MINIO_CONSOLE_PORT=0.0.0.0:9001 \
+REDIS_PORT=0.0.0.0:6379 \
+docker compose --env-file docker/.env \
+  -f docker/docker-compose-base.yml \
+  -p ragflow-dev \
+  up -d --wait es01 mysql minio redis
+
+ES_PORT=0.0.0.0:1200 \
+EXPOSE_MYSQL_PORT=0.0.0.0:3306 \
+MINIO_PORT=0.0.0.0:9000 \
+MINIO_CONSOLE_PORT=0.0.0.0:9001 \
+REDIS_PORT=0.0.0.0:6379 \
+docker compose --env-file docker/.env \
+  -f docker/docker-compose-base.yml \
+  -p ragflow-dev \
+  down
+
+仅抽取出关键词，低频关键字，进行向量化？

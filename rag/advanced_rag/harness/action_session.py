@@ -905,7 +905,7 @@ def _search_outcome(payload: list, ids: list, new_evidence: int) -> ToolOutcome:
 
 
 async def _exec_retrieve(tools, queries: list, doc_scope: list | None = None, nav_hint: str = "") -> ToolOutcome:
-    """Corpus search via grep_search (exact-term locate, compact snippets).
+    """Retrieve ranked BM25 results with optional navigation hints.
 
     ``doc_scope`` restricts the search to the given documents.
     ``nav_hint`` is the nav-routed docs' summary fed as a SOFT retrieval hint
@@ -927,7 +927,7 @@ async def _exec_retrieve(tools, queries: list, doc_scope: list | None = None, na
 
 
 async def _exec_search_chunks(tools, queries: list, use_compiled: bool = False) -> ToolOutcome:
-    """Semantic retrieval (hybrid vector+BM25, narrow bypass) — the react-style
+    """Semantic retrieval (hybrid vector+BM25) — the react-style
     channel that finds passages sharing NO surface words with the query.
 
     ``use_compiled=True`` (enabled in ALL modes, not just high) turns on

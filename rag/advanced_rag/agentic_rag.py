@@ -628,8 +628,7 @@ class RAGTools:
 
         Returns ``(query, keywords)``: ``query`` is the entity-weighted search
         string (entity terms repeated x3 so BM25 weights them up, other aspects
-        once), ``keywords`` is the plain deduped union used to narrow retrieved
-        chunks. Thin wrapper over ``harness.keywords.extract_weighted_keywords``.
+        once), and ``keywords`` contains each term once.
         """
         return await extract_weighted_keywords(self.chat_mdl, question)
 
@@ -776,9 +775,7 @@ class RAGTools:
         ``message_fit_in`` keeps the small side (the question) whole and trims
         the large side (the evidence). We use a FIXED budget (not the full model
         context) so a large retrieval pool can never fill the whole context
-        window with evidence — each sufficiency/answer call stays cheap. Callers
-        that want snippet-based evidence (``_narrow_by_keywords``) do so at the
-        source; this is the final safety cap.
+        window with evidence.
         """
         if not evidence_md:
             return evidence_md

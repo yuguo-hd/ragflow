@@ -671,13 +671,13 @@ _MAX_SLOT_DEPTH = 3
 # cannot stop the table from growing one slot per round — this bound can.
 _MAX_SLOTS_TOTAL = 8
 _PRESEARCH_MAX_POOL = 18  # pre-search (first prefetch) hard ceiling on TOTAL chunks admitted
-# Channel A (BM25 + narrow) keeps this many chunks per fan-out query. It is the
+# Channel A (BM25) keeps this many chunks per fan-out query. It is the
 # retrieval-window size, NOT the pool share: the pool is divided equally between
 # the channels that have chunks to offer, so A's quota no longer decides how much
 # of the pool it gets (measured 2026-09-16: 3 fan-outs x 5 = 15 chunks used to
 # take 15 of the 18 pre-search slots, starving the metadata channel).
 _CHANNEL_A_QUERY_QUOTA = 5
-# Channel B (semantic hybrid, narrow bypass) per-query quota. It was switched off
+# Channel B (semantic hybrid) per-query quota. It was switched off
 # outright in pre-search by 2b2ae7a; re-enabled 2026-09-16. Two things changed
 # since: the pool share is now split EQUALLY between the channels that actually
 # have chunks, so a third channel no longer steals A's/C's slots, and the
@@ -698,12 +698,8 @@ async def _fanout_search(tools, fanouts: list[str], top_n: int = 8, capacity: in
     for the SNIPPET pool the Sufficient Context Agent reviews (Phase 3 reads
     actual retrieved text). Up to three collector channels run per query:
 
-    * Channel A (BM25 + ``narrow_by_terms``): exact-name recall, rewritten to a
-      short match window.
-    * Channel B (hybrid vector+BM25, **narrow bypass**): semantic hits whose
-      text does NOT share surface words with the query. The 2026-08-27 hybrid
-      experiment proved these blocks are valuable but are ALL filtered out by the keyword narrow step while
-      crowding candidates out of top_n — so they now bypass it entirely.
+    * Channel A: BM25 results in retrieval order.
+    * Channel B: hybrid results excluding chunks already selected by A.
     * Channel C (metadata title pre-filter, only when ``use_metadata``): the LLM
       distils each sub-question to a short title/entity, documents are pre-selected
       by their ``title`` metadata, and hybrid retrieval runs INSIDE that subset.
@@ -712,7 +708,6 @@ async def _fanout_search(tools, fanouts: list[str], top_n: int = 8, capacity: in
     how many NEW chunks were added; failures are swallowed per-query.
     """
     try:
-        from rag.advanced_rag.harness.grep_sed_narrow import narrow_by_terms
         from rag.advanced_rag.harness.memory import _STOPWORDS as _FANOUT_STOPWORDS
         from rag.advanced_rag.harness.tools.search import (
             _chunk_id,
@@ -797,27 +792,9 @@ async def _fanout_search(tools, fanouts: list[str], top_n: int = 8, capacity: in
             _LOG.warning("[rag_agent] BM25 search failed for %r", fq, exc_info=True)
             candidates = []
 
-        kept_a: list = []
-        if candidates:
-            try:
-                narrowed = narrow_by_terms(
-                    candidates,
-                    keyed or terms,
-                    fallback_terms=None,
-                    # Match-centred window: the answer-bearing row of a long
-                    # section is rarely its first line, and the old (0,1) window
-                    # showed the match plus one line only.
-                    context={"before": 2, "after": 4},
-                    keywords=fq,
-                    max_out_chars_per_chunk=1500,
-                    max_out_total_chars=16000,
-                )
-                kept_a = (narrowed.get("kept", []) or [])[: max(1, _CHANNEL_A_QUERY_QUOTA)]
-            except Exception:  # noqa: BLE001
-                _LOG.warning("[rag_agent] narrowing failed for %r; using raw BM25 head", fq, exc_info=True)
-                kept_a = candidates[: max(1, _CHANNEL_A_QUERY_QUOTA)]
+        kept_a = candidates[:_CHANNEL_A_QUERY_QUOTA]
 
-        # Channel B: semantic collector (hybrid, narrow bypass). Controlled by
+        # Channel B: semantic collector (hybrid). Controlled by
         # ``_PRESEARCH_HYBRID_ENABLED`` — when off, kept_b stays empty and
         # Channel C's dedup (seen_ab = seen_ids_a | kept_b) still works unchanged.
         kept_b: list = []

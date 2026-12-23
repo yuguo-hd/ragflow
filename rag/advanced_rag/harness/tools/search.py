@@ -30,21 +30,7 @@ from .navigation import _expand_related_via_structure, _kg_scopes  # noqa: F401
 _LOG = logging.getLogger(__name__)
 
 
-# Text processing (sentence split / stemming / keyword narrowing) lives in
-# ``text_processing`` and is re-exported here: callers across the harness
-# import these names from this module.
-from rag.advanced_rag.harness.tools.text_processing import (  # noqa: F401
-    _compact_keywords,
-    _highlight_keywords,
-    _is_fact_dense_sentence,
-    _keyword_forms,
-    _narrow_by_keywords,
-    _narrow_content,
-    _narrow_or_keep,
-    _sentence_matches,
-    _split_sentences,
-    _stem,
-)
+from rag.advanced_rag.harness.tools.text_processing import _compact_keywords, _split_sentences  # noqa: F401
 
 # Fallbacks for callers that supply no retrieval configuration: the values the
 # search tools used unconditionally before RAGTools carried settings.
@@ -125,7 +111,7 @@ async def hybrid_search(
     # Query expansion: append the entity-weighted ``retrieval_query`` (entity
     # terms repeated so BM25 weights them up inside the same query) — the plain
     # keyword union or the compact formalize keywords fall back when none is
-    # supplied. ``keywords`` is always used only to narrow retrieved chunks.
+    # supplied.
     if retrieval_query:
         effective_query = f"{query} {retrieval_query}".strip()[:400]
     else:
@@ -133,7 +119,7 @@ async def hybrid_search(
 
     # Per-request dedup: an identical query+scope is retrieved at most once, so
     # e.g. pre_search and a claim search asking the same question don't repeat
-    # the ES round-trip, child fetch and narrowing.
+    # the ES round-trip, child fetch.
     cache = getattr(tools, "search_cache", None)
     cache_key = _search_cache_key(effective_query, target_ids, top_n, doc_scope)
     if cache is not None and cache_key in cache:
@@ -174,22 +160,13 @@ async def hybrid_search(
         allow_dense_fallback=False,
     )
     kbinfos = _normalize(kbinfos, tools.tenant_ids)
-    # Preserve the RAW retrieved chunks in the central memory store BEFORE any
-    # narrowing. search is cheap and the raw corpus may hold a fact the LLM's
-    # report/grounded extraction later compresses away — a gap-driven grep over
-    # memory recovers it without re-querying the knowledge base.
+    # Save the retrieved chunks for subsequent lookups within this request.
     try:
         from rag.advanced_rag.harness.memory import add as _memory_add
 
         _memory_add(tools, kbinfos.get("chunks", []) or [])
     except Exception:  # noqa: BLE001, S110
         pass  # memory is best-effort; never fail the search over it.
-    # Narrow-or-keep: if the query keywords match any chunk, keep only the
-    # matching passages (shrinking the evidence handed to the LLM so a single
-    # full-context call stays small and fast); if nothing matches, keep ALL
-    # chunks intact so no evidence is silently dropped. This bounds per-claim
-    # analysis size without losing the numeric/entity rows when keywords hit.
-    kbinfos["chunks"] = _narrow_or_keep(kbinfos.get("chunks", []), keywords, "hybrid_search")
     if use_compiled and kbinfos.get("chunks"):
         _LOG.info("[Hybrid search] Compiled expansion enabled — enriching with page_index/tree/KG navigation.")
         await _expand_with_compiled(tools, query, keywords, kbinfos, doc_scope)
@@ -246,7 +223,6 @@ async def vector_search(tools, query: str, kb_ids: list[str] | None = None, top_
         _memory_add(tools, kbinfos.get("chunks", []) or [])
     except Exception:  # noqa: BLE001, S110
         pass
-    kbinfos["chunks"] = _narrow_or_keep(kbinfos.get("chunks", []), keywords, "Vector search")
     return kbinfos
 
 
@@ -284,7 +260,6 @@ async def bm25_search(tools, query: str, kb_ids: list[str] | None = None, top_n:
         _memory_add(tools, kbinfos.get("chunks", []) or [])
     except Exception:  # noqa: BLE001, S110
         pass
-    kbinfos["chunks"] = _narrow_or_keep(kbinfos.get("chunks", []), keywords, "BM25 search")
     return kbinfos
 
 
@@ -417,17 +392,7 @@ async def structured_query(tools, query: str, keywords: str = "", kb_ids: list[s
     }
 
 
-# ─── Grep-style exact search (BM25 candidate pool + regex locate), and ───
-# ─── list_chunks (deep-read a document) — used by the sub-agent so it can   ───
-# ─── do exact keyword/pattern locate + full-document deep-read like dynamic. ───
-
 _GREP_TERMS_MAX = 10
-# Per-chunk window for a grep hit. 700 chars was measured to hide mid-section
-# answer rows (a rank row at 62% of a 14.7K-char table, a "her father was an ice
-# hockey player" clause in an Early-life section); the window is now centred on
-# the matched line (see the narrow call below) and doubled.
-_GREP_OUT_CHARS_PER_CHUNK = 1500
-_GREP_OUT_TOTAL_CHARS = 12000
 _LIST_CHUNKS_MAX_CHUNKS = 80
 
 
@@ -476,82 +441,13 @@ async def grep_search(
     doc_scope: list[str] | None = None,
     keywords: str | None = None,
 ) -> dict:
-    """Exact keyword/pattern locate: BM25-first candidate pool, then a
-    case-insensitive regex locate with a short context window (like dynamic's
-    grep_chunks, but returning the ``Pipeline`` ``{"chunks": [...]}`` contract).
-
-    ``keywords`` (optional) is a SOFT retrieval hint fed to the BM25 candidate
-    pool — e.g. the nav-routed docs' summaries ("nav is a hint, not a
-    constraint"). When empty, the query's own terms are extracted instead. It
-    never acts as a hard filter; the candidate pool still spans the whole corpus.
-
-    Returns compact snippet chunks (token-cheap) for the sub-agent. When grep
-    matches nothing, the BM25 candidates are returned unchanged so evidence is
-    never dropped (enumeration / multi-hop answers must not lose candidates).
-    """
-    from rag.advanced_rag.harness.grep_sed_narrow import narrow_by_terms
-
+    """Run BM25 with a navigation hint or terms extracted from the query."""
     _LOG.info('[Grep search] Keyword-first locate for "%s"', query)
     if not query or not str(query).strip():
         return {"chunks": [], "doc_aggs": []}
     terms = _grep_terms_from_query(str(query).strip())
-    # Pass the extracted terms (or the explicit nav hint) as BM25 keywords so the
-    # candidate pool is built from "sentence + discriminating terms". A long
-    # question buries its proper nouns (e.g. "Culdect Saga") under stopwords;
-    # without the keywords boost the noun chunk never enters the pool and grep
-    # has nothing to locate.
     hint = keywords if keywords else " ".join(terms)
-    res = await bm25_search(tools, query=str(query).strip(), kb_ids=kb_ids, top_n=top_n, doc_scope=doc_scope, keywords=hint)
-    chunks = res.get("chunks", []) or []
-    if not chunks or not terms:
-        return res
-    try:
-        # Table chunks pass through UN-narrowed (full text): term-grep windows
-        # truncate them to a header-only snippet and hide mid-table answer rows.
-        # Prose chunks keep the compact narrow.
-        table_chunks = [c for c in chunks if _is_table_chunk(c)]
-        prose_chunks = [c for c in chunks if not _is_table_chunk(c)]
-        if prose_chunks:
-            out = narrow_by_terms(
-                prose_chunks,
-                terms,
-                keywords=str(query).strip(),
-                # Centre the window on the matched line instead of showing the
-                # match alone: the fact that answers the question usually sits
-                # one or two lines around the grep hit, not on it.
-                context={"before": 2, "after": 3},
-                max_out_chars_per_chunk=_GREP_OUT_CHARS_PER_CHUNK,
-                max_out_total_chars=_GREP_OUT_TOTAL_CHARS,
-            )
-            kept = out.get("kept") or []
-        else:
-            kept = []
-        kept = table_chunks + kept
-        if kept:
-            _LOG.info(
-                "[Grep search] narrowed %d->%d chunk(s), %.1fK chars.",
-                len(chunks),
-                len(kept),
-                sum(len(str(c.get("content_with_weight") or c.get("content") or "")) for c in kept) / 1000.0,
-            )
-            res["chunks"] = kept
-    except Exception:  # noqa: BLE001
-        _LOG.exception("[Grep search] narrow failed; using raw BM25 candidates.")
-    _g = res.get("chunks") or []
-    if _g:
-        _gs: dict = {}
-        for _c in _g:
-            _d = field_scalar(_c.get("docnm_kwd")) or field_scalar(_c.get("docnm")) or "?"
-            _e = _gs.setdefault(_d, [0, 0])
-            _e[0] += 1
-            _e[1] += len(str(_c.get("content") or _c.get("content_with_weight") or ""))
-        _LOG.info(
-            '[Grep search] "%s" -> %d chunk(s): %s',
-            str(query)[:80],
-            len(_g),
-            "; ".join(f"{d}:{n}chunk({sz}chars)" for d, (n, sz) in sorted(_gs.items())),
-        )
-    return res
+    return await bm25_search(tools, query=str(query).strip(), kb_ids=kb_ids, top_n=top_n, doc_scope=doc_scope, keywords=hint)
 
 
 async def list_chunks(tools, doc_id: str) -> dict:
@@ -659,11 +555,7 @@ def _get_kb_ids(tools_slot) -> list[str]:
 
 
 def _query_to_terms(query: str) -> list[str]:
-    """Derive plain grep terms from a regex query for narrow_by_terms.
-
-    Splits the alternation into its constituents (capped) so the regex locate
-    and the term-based context window both fire on the same broad set of names.
-    """
+    """Extract terms for query expansion and evidence scoring."""
     q = (query or "").strip()
     if not q:
         return []

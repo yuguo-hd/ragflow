@@ -243,7 +243,7 @@ async def graph_explore(tools, query: str, keywords: str = "", doc_scope: list[s
     their relations, then asks the chat model whether that subgraph answers the
     question. When it does, the answer is returned directly; when it doesn't, the
     source passages behind the entities/relations the model found relevant are
-    returned as evidence (narrowed by ``keywords``) so the caller can continue.
+    returned as evidence so the caller can continue.
 
     Without ``doc_scope`` the dataset-merged graph is searched
     (``scope_kwd="dataset"``); with it, the per-document rows of those docs
@@ -252,7 +252,6 @@ async def graph_explore(tools, query: str, keywords: str = "", doc_scope: list[s
     :returns: ``{"answer": str, "chunks": [...], "doc_aggs": [...]}`` — exactly one
         of ``answer`` / ``chunks`` is populated.
     """
-    from rag.advanced_rag.harness.tools.search import _narrow_by_keywords
 
     _empty = {"answer": "", "chunks": [], "doc_aggs": []}
     if hasattr(tools, "scoped_doc_ids"):
@@ -356,9 +355,7 @@ async def graph_explore(tools, query: str, keywords: str = "", doc_scope: list[s
         if doc_id and ids:
             chunks.extend(await _load_chunks_by_ids(tools, doc_id, ids))
 
-    before = len(chunks)
-    chunks = _narrow_by_keywords(chunks, keywords)
-    _LOG.info("[Graph exploration] Insufficient; returning %d evidence passage(s) (%d before keyword filtering).", len(chunks), before)
+    _LOG.info("[Graph exploration] Returning %d evidence passage(s).", len(chunks))
 
     return {"answer": "", "chunks": chunks, "doc_aggs": _doc_aggs(chunks)}
 
@@ -378,7 +375,7 @@ async def wiki_query(tools, query: str, keywords: str = "") -> dict:
     Hybrid (BM25 over ``title_tks`` / ``content_ltks`` / ``content_sm_ltks`` +
     dense over ``q_<dim>_vec``) search across each bound KB's ``wiki_page_draft``
     rows. The page markdown is parsed out of each row's ``content_with_weight``
-    (which stays the page JSON) and returned as chunks, narrowed by ``keywords``.
+    (which stays the page JSON) and returned as chunks.
 
     :returns: ``{"answer": "", "chunks": [...], "doc_aggs": [...]}``
     """
@@ -386,7 +383,6 @@ async def wiki_query(tools, query: str, keywords: str = "") -> dict:
     from common.doc_store.doc_store_base import FusionExpr, OrderByExpr
     from common.misc_utils import thread_pool_exec
     from rag.nlp import search as _rag_search
-    from rag.advanced_rag.harness.tools.search import _narrow_by_keywords
 
     _LOG.info(f'[Wiki lookup] Searching the compiled wiki for "{query}" (keywords: {keywords})')
 
@@ -453,9 +449,7 @@ async def wiki_query(tools, query: str, keywords: str = "") -> dict:
                 }
             )
 
-    before = len(chunks)
-    chunks = _narrow_by_keywords(chunks, keywords)
-    _LOG.info("[Wiki lookup] Found %d wiki page(s), kept %d after keyword filtering.", before, len(chunks))
+    _LOG.info("[Wiki lookup] Found %d wiki page(s).", len(chunks))
 
     doc_aggs: list[dict] = []
     seen: set = set()

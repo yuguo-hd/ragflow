@@ -169,17 +169,18 @@ def kb_prompt(kbinfos, max_tokens, hash_id=False):
     chunks = kbinfos["chunks"]
     used_token_count = 0
     out: list[str] = []
-    for ck in chunks:
+    for index, ck in enumerate(chunks, start=1):
         # Budget the COMPLETE block: the title / url / metadata decoration was
         # previously invisible to the budget, so the rendered prompt could exceed
         # the max_tokens it claims to enforce.
-        block = _kb_block(ck, len(out) + 1, hash_id)
+        # Keep citation IDs aligned with the source list even when a block is skipped.
+        block = _kb_block(ck, index, hash_id)
         if block is None:
             continue
         block_tokens = num_tokens_from_string(block)
         if max_tokens * 0.97 < used_token_count + block_tokens:
-            logging.warning(f"Not all the retrieval into prompt: {len(out)}/{len(chunks)}")
-            break
+            logging.debug("Skipping evidence block %d (%d tokens) over remaining budget", index, block_tokens)
+            continue
         used_token_count += block_tokens
         out.append(block)
     return out

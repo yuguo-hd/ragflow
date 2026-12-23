@@ -9,7 +9,7 @@ phrases a fact. This extraction asks the LLM for FOUR aspects of the question �
 column abbreviations) and ``qualifiers`` (year / edition / jurisdiction /
 revision). ``entity`` is what discriminates, so it is repeated in the search
 query to weight BM25 toward it; the plain deduped union of all four aspects is
-used to narrow retrieved chunks to their keyword-bearing sentences.
+available as a compact query hint.
 
 Public interface
 ----------------
@@ -18,7 +18,7 @@ Public interface
                 aspects once, comma-joined for the actual retrieval string (BM25
                 weights the repeated entity/qualifier up; a year or jurisdiction is
                 as discriminating as the entity and must dominate the ranking).
-    ``union``  — every term once, comma-joined, for narrowing retrieved chunks.
+    ``union``  — every term once, comma-joined, for query expansion.
 """
 
 import logging
@@ -28,9 +28,7 @@ _LOG = logging.getLogger(__name__)
 # Keywords are extracted into FOUR weighted aspects. ``entity`` terms are what
 # discriminate and are repeated in the search query so BM25 weights them up;
 # ``aliases`` find the document, ``fact_type`` and ``qualifiers`` only boost
-# ranking. The plain deduped union (``keywords``) narrows retrieved chunks to
-# their keyword-bearing sentences; the entity-weighted string (``query``) drives
-# retrieval.
+# ranking.
 _KEYWORD_ASPECTS = ("entity", "aliases", "fact_type", "qualifiers")
 _KEYWORD_ENTITY_REPEAT = 3  # copies of each entity term in the query, to weight it up
 _KEYWORD_QUALIFIER_REPEAT = 3  # copies of each qualifier (year / version / jurisdiction), weighted up like entity
@@ -126,7 +124,7 @@ async def extract_weighted_keywords(llm, question: str) -> tuple[str, str]:
     jurisdiction) ``_KEYWORD_QUALIFIER_REPEAT`` times, so BM25 weights both up
     inside the same query; aliases and fact-type vocabulary appear once each.
     ``keywords`` is the plain deduped union of all four aspects (one copy each)
-    used to narrow retrieved chunks to their keyword-bearing sentences.
+    available as a compact query hint.
 
     ``llm`` exposes ``async_chat`` and ``max_length``. Falls back to
     ``(question, question)`` when extraction fails.

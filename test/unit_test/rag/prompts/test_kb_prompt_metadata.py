@@ -91,6 +91,16 @@ class TestKbPromptDocumentMetadata:
 class TestKbPromptTokenBudget:
     """Regression tests for kb_prompt token-budget trimming."""
 
+    def test_oversized_first_block_does_not_hide_later_evidence(self):
+        chunks = [
+            {"content_with_weight": "overflow " * 200},
+            {"content_with_weight": "公司董事会现由8名董事组成。"},
+        ]
+        rendered = kb_prompt({"chunks": chunks}, max_tokens=100)
+        assert len(rendered) == 1
+        assert "ID: 2" in rendered[0]
+        assert "8名董事" in rendered[0]
+
     @pytest.mark.p1
     def test_excludes_chunk_that_exceeds_token_budget(self):
         """The chunk that pushes usage over the budget must not be rendered."""
