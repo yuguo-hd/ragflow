@@ -1,6 +1,6 @@
-# RAGFlow v0.27.3 本地源码调试
+# RAGFlow v0.26.4 本地源码调试
 
-本文以 RAGFlow `v0.27.3` 及其后续本地源码修改为基础，用 Docker Compose 运行四个依赖服务，在宿主机运行 Python API Server、Task Executor（Worker）和 Vite 前端。除特别说明外，所有命令都从 RAGFlow 源码根目录执行。
+本文以 RAGFlow `v0_26_4` 分支的源码为基础，用 Docker Compose 运行四个依赖服务，在宿主机运行 Python API Server、Task Executor（Worker）和 Vite 前端。除特别说明外，所有命令都从 RAGFlow 源码根目录执行。
 
 ## 检查环境
 
@@ -8,6 +8,7 @@
 
 ```bash
 git describe --tags --always
+git branch --show-current
 docker compose version
 uv --version
 sysctl vm.max_map_count
@@ -15,9 +16,9 @@ sysctl vm.max_map_count
 
 ## 配置依赖服务
 
-[Compose 配置](../docker/docker-compose-base.yml) 中，`minio` 使用 `pgsty/silo` 镜像提供 S3 接口，`redis` 使用 Valkey 8 处理 Python 缓存和任务队列。本文只启动 Python 所需的服务，省略 Go 部署使用的 `kvrocks`。
+[Compose 配置](../docker/docker-compose-base.yml) 使用 Elasticsearch 8.11.3、MySQL 8.0.40、Silo（`pgsty/silo:RELEASE.2026-08-06T00-00-00Z`）和 Valkey 8，与 `v0_27_3` 的四个后台镜像一致。Silo 提供 MinIO 兼容的 S3 接口，Compose 服务名仍为 `minio`。Go 部署使用的 NATS 服务属于 `ragflow-go` profile。本地 Python API 和 Worker 通过 Redis 调度任务。
 
-核对 [docker/.env](../docker/.env) 中的默认值。保留 `DOC_ENGINE=elasticsearch`、`DB_TYPE=mysql`、`METADATA_DB_PROFILE=mysql` 和 `API_PROXY_SCHEME=python`。下列凭据只用于本机调试。
+核对 [docker/.env](../docker/.env) 中的默认值，使用 `DOC_ENGINE=elasticsearch` 和 `API_PROXY_SCHEME=python`。[Python 配置](../common/settings.py) 中的 `DB_TYPE` 默认为 `mysql`，`STORAGE_IMPL` 默认为 `MINIO`。下列凭据只用于本机调试。
 
 ```dotenv
 ELASTIC_PASSWORD=infini_rag_flow
@@ -36,11 +37,17 @@ REDIS_PASSWORD=infini_rag_flow
 
 宿主机 Python 进程使用 [conf/service_conf.yaml](../conf/service_conf.yaml)，默认通过 `localhost` 连接上述端口。改动账号、密码或宿主机端口时，同步修改对应配置段。MySQL 对外端口由 `EXPOSE_MYSQL_PORT` 控制。[init.sql](../docker/init.sql) 会创建 `rag_flow` 库。
 
-**启动前确认数据库地址。** [Python 配置加载器](../common/config_utils.py) 用 `conf/local.service_conf.yaml` 的同名段整体覆盖基础配置，而[迁移脚本](../tools/scripts/run_migrations.sh)默认只读 `conf/service_conf.yaml`。使用下文启动脚本时，把 MySQL 连接写在基础配置中，避免本地覆盖指向另一个库。复用已有数据库前先备份，并核对实际密码。
+**启动前确认数据库地址。** [Python 配置加载器](../common/config_utils.py) 用 `conf/local.service_conf.yaml` 的同名段整体覆盖基础配置，而启动脚本调用 [mysql_migration.py](../tools/scripts/mysql_migration.py) 时通过 `--config conf/service_conf.yaml` 指定基础配置。使用下文启动脚本时，把 MySQL 连接写在基础配置中，避免本地覆盖指向另一个库。启动 API 前确认 MySQL 库名为 `rag_flow`。
+
+## 分支切换与数据卷
+
+四个依赖服务在两个分支使用相同的镜像版本和默认连接参数。通过 Compose 项目名（`-p`）管理独立的容器、网络和数据卷，例如 `v0_26_4` 使用 `ragflow-dev-0264`，`v0_27_3` 使用 `ragflow-dev-0273`。两个项目均使用 `rag_flow` 数据库、Redis DB 1、默认对象存储桶配置和默认 Elasticsearch 索引命名规则。
+
+切换分支前停止当前 API、Worker、前端和依赖服务，用目标分支对应的项目名启动依赖服务。若已有其他项目保存目标分支的开发数据，可以继续使用该项目名。两个项目的默认宿主机端口相同，因此同一时间启动其中一套即可。Compose 的 `down`（省略 `-v`）会保留数据卷，下次启动同一项目可以复用。
 
 ## 启动四个依赖服务
 
-命令使用独立的 Compose 项目名 `ragflow-dev`，为四个依赖服务创建独立的数据卷。下方端口绑定到 `0.0.0.0`，允许从其他网络接口访问。仅进行本机调试时，可将绑定地址改为 `127.0.0.1`。项目名不能隔离宿主机端口。如有冲突，修改下方相应端口和宿主机配置。
+本文使用 Compose 项目名 `ragflow-dev-0264`，四个依赖服务会使用各自的项目数据卷。下方端口绑定到 `0.0.0.0`，允许从其他网络接口访问。仅进行本机调试时，可将绑定地址改为 `127.0.0.1`。项目名不能隔离宿主机端口。如有冲突，先停止占用同一端口的其他项目，或修改端口和宿主机配置。
 
 ```bash
 ES_PORT=0.0.0.0:1200 \
@@ -50,7 +57,7 @@ MINIO_CONSOLE_PORT=0.0.0.0:9001 \
 REDIS_PORT=0.0.0.0:6379 \
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev \
+  -p ragflow-dev-0264 \
   up -d --wait es01 mysql minio redis
 ```
 
@@ -59,7 +66,7 @@ docker compose --env-file docker/.env \
 ```bash
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev ps
+  -p ragflow-dev-0264 ps
 
 # 输入 ELASTIC_PASSWORD，成功时返回集群信息
 curl -fsS -u elastic http://127.0.0.1:1200/
@@ -67,13 +74,13 @@ curl -fsS -u elastic http://127.0.0.1:1200/
 # 输入 MYSQL_PASSWORD，成功时返回 rag_flow
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev exec mysql \
+  -p ragflow-dev-0264 exec mysql \
   mysql -h 127.0.0.1 -u root -p -D rag_flow -e 'SELECT DATABASE();'
 
 # 输入 REDIS_PASSWORD，成功时返回 PONG
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev exec redis redis-cli --askpass -n 1 ping
+  -p ragflow-dev-0264 exec redis redis-cli --askpass -n 1 ping
 ```
 
 用 `MINIO_USER` 和 `MINIO_PASSWORD` 登录 [对象存储控制台](http://127.0.0.1:9001)。Python 使用 `9000` 端口访问 S3 API。
@@ -82,22 +89,31 @@ docker compose --env-file docker/.env \
 
 ```bash
 uv sync --python 3.13 --frozen
-mkdir -p ragflow_deps/nltk_data
+mkdir -p nltk_data
 
 curl -fL --retry 3 \
   https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken \
   -o ragflow_deps/cl100k_base.tiktoken
 
-export NLTK_DATA="$PWD/ragflow_deps/nltk_data"
+export NLTK_DATA="$PWD/nltk_data"
 uv run --no-sync python -m nltk.downloader -d "$NLTK_DATA" \
-  omw-1.4 wordnet punkt punkt_tab
+  wordnet punkt punkt_tab
 ```
 
-- [分词模块](../common/token_utils.py) 在导入时检查项目根目录的缓存，缺失时复制预下载的文件。首次使用时才构建 `cl100k_base` 编码器。
-- 四个 NLTK 数据包与[资源下载脚本](../ragflow_deps/download_deps.py)一致。下载失败时可按[构建文档](ragflow.build.md#依赖镜像找不到-nltk_data)手动补齐。
+- [分词模块](../common/token_utils.py) 在导入时检查项目根目录的缓存，缺失时复制预下载的文件，随后立即初始化 `cl100k_base` 编码器。
+- 三个 NLTK 数据包与[资源下载脚本](../ragflow_deps/download_deps.py)一致。启动脚本会设置 `NLTK_DATA=./nltk_data`。若已运行资源下载脚本，可将 `ragflow_deps/nltk_data/` 中的数据复制到项目根目录的 `nltk_data/`。
 - 调试 PDF、OCR、版面分析或表格识别时，[PDF 解析器](../deepdoc/parser/pdf_parser.py)和 [OCR 模块](../deepdoc/vision/ocr.py)会从 `rag/res/deepdoc/` 加载模型，缺少时尝试从 Hugging Face 下载。若已运行过 `ragflow_deps/download_deps.py`，可将 `ragflow_deps/huggingface.co/InfiniFlow/` 下 `deepdoc/` 和 `text_concat_xgb_v1.0/` 两个目录的内容合并到 `rag/res/deepdoc/`。
 
 ## 启动后端
+
+当前分支的[后端启动脚本](../docker/launch_backend_service.sh) 在解析启动参数前通过 `pkg-config` 查找 jemalloc，所有后端进程的启动都依赖这一检查。Ubuntu 上先安装依赖，再确认能够查到库目录。
+
+```bash
+sudo apt-get install pkg-config libjemalloc-dev
+pkg-config --variable=libdir jemalloc
+```
+
+Task Executor 进程启动时会通过 `LD_PRELOAD` 加载该目录下的 `libjemalloc.so`。
 
 ### 后端进程与职责
 
@@ -119,20 +135,20 @@ Python 后端由 [启动脚本](../docker/launch_backend_service.sh) 管理，�
 | 管理后台 | API Server + Admin Server |
 | 外部数据源同步并自动入库 | API Server + Data Sync + Task Executor |
 
-文档入库时，API 将文件保存到 MinIO、将文档信息保存到 MySQL。触发解析后，API 创建任务记录并将任务提交到 Redis。Worker 从队列取出任务，完成解析、切片、向量化及索引写入，并更新任务进度。
+文档入库时，API 将文件保存到 Silo、将文档信息保存到 MySQL。触发解析后，API 创建任务记录并将任务提交到 Redis。Worker 从队列取出任务，完成解析、切片、向量化及索引写入，并更新任务进度。
 
 ```text
 Vite 前端 (:9222)
     │ HTTP
     ▼
 API Server (:9380)
-    ├── 保存原始文件 → MinIO
+    ├── 保存原始文件 → Silo
     ├── 保存文档和任务记录 → MySQL
     └── 提交解析任务 → Redis
                          │
                          ▼
                    Task Executor
-                         ├── 从 MinIO 读取文件
+                         ├── 从 Silo 读取文件
                          ├── 文档解析与切片（Parsing / Chunking）
                          ├── 文本向量化（Embedding）
                          ├── 写入 Elasticsearch
@@ -153,7 +169,7 @@ API Server (:9380)
 | 向量化 | [embedding_service.py](../rag/svr/task_executor_refactor/embedding_service.py) 的 `EmbeddingService.embed_chunks()` |
 | 索引写入 | [chunk_service.py](../rag/svr/task_executor_refactor/chunk_service.py) 的 `ChunkService.insert_chunks()` |
 
-Excel 表格的列角色、切片和检索行为见 [Excel 切片、召回与统计](ragflow.algo.table.md)。
+Excel 表格的列角色、切片和检索行为可在当前分支的 [Table 解析器](../rag/app/table.py)、[General 解析器](../rag/app/naive.py) 和 [检索模块](../rag/nlp/search.py) 中查看。
 
 ### 终端 1 启动 API
 
@@ -161,7 +177,7 @@ Excel 表格的列角色、切片和检索行为见 [Excel 切片、召回与统
 uv run --no-sync bash docker/launch_backend_service.sh ragflow
 ```
 
-启动脚本读取 `docker/.env`，设置 `PYTHONPATH` 和 `NLTK_DATA`，清空 HTTP 和 HTTPS 代理变量。它先初始化数据库表，再执行[模型供应商表迁移](../tools/scripts/run_migrations.sh)，最后启动 [Python API](../api/ragflow_server.py)。首次启动或升级时，直接运行 `api/ragflow_server.py` 会跳过这段独立迁移。
+启动脚本读取 `docker/.env`，设置 `PYTHONPATH` 和 `NLTK_DATA=./nltk_data`，清空 HTTP 和 HTTPS 代理变量。它先初始化数据库表，再通过 [mysql_migration.py](../tools/scripts/mysql_migration.py) 执行 `tenant_model_provider`、`tenant_model_instance`、`tenant_model` 和 `model_id_config` 四个迁移阶段，成功后写入 `v0.26.1` 数据库迁移版本标记，最后启动 [Python API](../api/ragflow_server.py)。首次启动或升级时，直接运行 `api/ragflow_server.py` 会跳过这段独立迁移。
 
 API 默认监听 `0.0.0.0:9380`。只允许本机访问时，将 `conf/service_conf.yaml` 中的 `ragflow.host` 改为 `127.0.0.1`。在另一终端检查[系统接口](../api/apps/restful_apis/system_api.py)。
 
@@ -173,8 +189,6 @@ curl -i http://127.0.0.1:9380/api/v1/system/healthz
 `ping` 返回 `pong` 表示 API 能响应。`healthz` 返回 HTTP 200 且 `status`、`db`、`redis`、`doc_engine`、`storage` 均为 `ok`，表示四个依赖均可用。若返回 HTTP 500，按 `nok` 字段检查对应服务和连接配置。该[健康检查](../api/utils/health_utils.py)不检查 Worker。
 
 ### 终端 2 启动 Task Executor
-
-[后端启动脚本](../docker/launch_backend_service.sh) 仅在启动 Python Worker 时通过 `pkg-config` 查找 jemalloc 并预加载它。Ubuntu 上可用 `sudo apt-get install pkg-config libjemalloc-dev` 安装，再用 `pkg-config --variable=libdir jemalloc` 确认能输出库目录。
 
 等 API 就绪并完成数据库初始化后，启动 Worker。
 
@@ -189,12 +203,12 @@ Worker 启动后，每 30 秒向 Redis 报告心跳。可在另一个终端执�
 ```bash
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev exec redis \
+  -p ragflow-dev-0264 exec redis \
   redis-cli --askpass -n 1 SMEMBERS TASKEXE
 
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev exec redis \
+  -p ragflow-dev-0264 exec redis \
   redis-cli --askpass -n 1 ZREVRANGE task_executor_common_0 0 0 WITHSCORES
 ```
 
@@ -218,7 +232,7 @@ uv run --no-sync bash docker/launch_backend_service.sh
 uv run --no-sync bash docker/launch_backend_service.sh admin
 ```
 
-管理页通过前端 `/admin` 访问，管理 API 监听 `9381`。首次启动会初始化管理员账号，账号和密码配置见 [快速开始](ragflow.quickstart.md#首次管理员初始化)。
+管理页通过前端 `/admin` 访问，管理 API 监听 `9381`。当数据库中没有管理员时，[初始化函数](../admin/server/auth.py) 会创建默认管理员 `admin@ragflow.io`，密码为 `admin`，登录后应修改密码。
 
 调试外部数据源连接与定时同步时，再启动 Data Sync。
 
@@ -271,7 +285,7 @@ API_PROXY_SCHEME=python npm run preview -- \
 
 1. 打开 `http://127.0.0.1:9222`，注册或登录普通用户。默认 `REGISTER_ENABLED=1`，可直接注册。
 2. 进入 **用户设置 → 模型提供商**，配置 Embedding 模型供应商实例的 API Key 和 Base URL，验证连接并添加模型。
-3. 在 **设置默认模型** 中选定可用的 Embedding 模型。需要调试问答时，同时配置聊天模型（LLM）。按解析模板和附加功能的要求配置 OCR、VLM、Rerank 等模型。详细步骤见 [模型设置](ragflow.model-setting.md)。
+3. 在 **设置默认模型** 中选定可用的 Embedding 模型。需要调试问答时，同时配置聊天模型（LLM）。按解析模板和附加功能的要求配置 OCR、VLM、Rerank 等模型。详细步骤见当前分支的 [模型配置指南](../docs/guides/models/llm_api_key_setup.md)。
 4. 创建新知识库，在 **知识库配置** 中确认实际选择的 Embedding 模型和切片方法。新知识库会采用租户的默认 Embedding 模型，也可以明确选择其他可用模型。
 
 本文的 API 和 Worker 均运行在宿主机，模型服务的 Base URL 应从宿主机可访问。如果模型服务运行在容器中，应使用已映射到宿主机的端口。若模型运行在远端，应填写其可访问的地址。
@@ -292,7 +306,7 @@ EOF
 
 1. 创建一个测试知识库，使用 General（通用）切片方法、中文文档语言及已配置的 Embedding 模型。
 2. 上传 `/tmp/ragflow-smoke.txt`，在文件列表中选择 **解析文件** 触发任务。
-3. 在 Worker 终端观察 `handle_task begin`、`Generate ... chunks`、`Embedding chunks` 和 `Indexing done` 等日志或进度消息，等待文档状态变为已完成。
+3. 在 Worker 终端观察 `run refactor-ed task executor`、`Generate ... chunks`、`Embedding chunks`、`Indexing done` 和 `handle_task done for task` 等日志或进度消息，等待文档状态变为已完成。
 4. 打开文档查看解析块，确认切片数量大于 0，内容包含验收日期和负责人。
 5. 在知识库的 **检索测试** 中查询“蓝鲸项目的验收日期是什么？”，核对召回内容是否包含测试文件中的日期。若要继续验证问答，可创建聊天助手并绑定该知识库，检查生成答案和引用。
 
@@ -304,7 +318,7 @@ EOF
 | 产品 B | 北京 | 200 |
 | 产品 A | 上海 | 300 |
 
-查看解析块，确认各行的产品、地区、销售额对应正确。使用检索测试查询“上海的产品 A”，核对召回的行及原始值。调试结构化检索或 SQL 聚合时，再核对列角色、索引字段、数值类型和聚合范围。以上测试数据中，上海的产品 A 销售额合计为 400。源码入口及行为见 [Excel 切片、召回与统计](ragflow.algo.table.md)。
+查看解析块，确认各行的产品、地区、销售额对应正确。使用检索测试查询“上海的产品 A”，核对召回的行及原始值。调试结构化检索或 SQL 聚合时，再核对列角色、索引字段、数值类型和聚合范围。以上测试数据中，上海的产品 A 销售额合计为 400。当前分支普通 Chat 的 SQL 查询入口为 [dialog_service.py](../api/db/services/dialog_service.py) 中的 `use_sql()`。
 
 ### 常见故障定位
 
@@ -313,7 +327,8 @@ EOF
 | `9380` 无法连接 | 查看 API 终端中的数据库初始化、迁移和服务启动日志，等待 API 就绪 |
 | `9380` 返回 `pong`，`9222` 无法访问 | 检查 Vite 是否启动及 `API_PROXY_SCHEME=python` 是否生效 |
 | 上传成功，解析任务一直等待 | 确认已触发文档解析、Worker 已启动，且 Redis 心跳持续更新。确认 API 和 Worker 使用同一套 Redis 和 MySQL 配置 |
-| Worker 启动时报 jemalloc 错误 | 安装 `pkg-config` 和 `libjemalloc-dev`，检查 `pkg-config --variable=libdir jemalloc` |
+| 后端启动时报 jemalloc 错误 | 安装 `pkg-config` 和 `libjemalloc-dev`，检查 `pkg-config --variable=libdir jemalloc` |
+| 导入模块时分词资源下载失败或解析时缺少 NLTK 数据 | 检查 `ragflow_deps/cl100k_base.tiktoken` 和根目录的 `nltk_data/`，按资源准备章节补齐 |
 | 解析报错或切片数量为 0 | 查看文档的处理进度及 Worker 日志，检查文件格式、解析模板、切片配置和所需解析模型资源 |
 | Embedding 调用失败 | 核对知识库绑定的向量模型、供应商 API Key、Base URL 和宿主机到模型服务的连通性 |
 | 索引写入失败或检索无结果 | 检查 Elasticsearch 连通性、Worker 的索引日志、文档是否完成解析且有有效解析块，并检查检索条件 |
@@ -322,10 +337,10 @@ EOF
 
 ## 停止调试
 
-在前端和后端终端分别按 `Ctrl+C`，再从源码根目录停止依赖服务。以下命令保留数据卷，下次使用同一项目名启动即可复用。
+在前端和后端终端分别按 `Ctrl+C`，再从源码根目录停止依赖服务。以下命令保留数据卷，下次使用同一项目名启动即可复用。切换到另一分支后，使用其对应的 Compose 项目名启动服务。
 
 ```bash
 docker compose --env-file docker/.env \
   -f docker/docker-compose-base.yml \
-  -p ragflow-dev down
+  -p ragflow-dev-0264 down
 ```

@@ -52,6 +52,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Keep package comments and doc comments aligned with the current runtime path, not with migration history.
 
 ## Working rules
+- Always propose general-purpose algorithms and explain how they apply across datasets and domains. Use specific examples to reproduce failures and validate proposals. Do not tailor the algorithm to a particular dataset, entity, document format, or query wording.
 - Before editing, inspect the nearest code path that actually owns the behavior.
 - Keep changes small and local unless the task is explicitly a broader refactor.
 - Prefer one implementation path instead of preserving old and new versions side by side.
