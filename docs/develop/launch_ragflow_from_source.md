@@ -140,10 +140,10 @@ docker compose -f docker/docker-compose-base.yml up -d
 2. Start the RAGFlow frontend service with the proxy configured for the Python backend:
 
    ```bash
-   API_PROXY_SCHEME=python npm run dev
+   npm run dev
    ```
 
-   The `python` proxy scheme routes API requests to the Python backend on port `9380`. Use `go` for the Go backend on port `9384`, or `hybrid` when running both backends.
+   Vite proxies API requests to port `9380` and admin requests to port `9381`.
 
    *The following message appears, showing the IP address and port number of your frontend service:*
 

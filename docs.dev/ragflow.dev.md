@@ -15,9 +15,9 @@ sysctl vm.max_map_count
 
 ## 配置依赖服务
 
-[Compose 配置](../docker/docker-compose-base.yml) 中，`minio` 使用 `pgsty/silo` 镜像提供 S3 接口，`redis` 使用 Valkey 8 处理 Python 缓存和任务队列。本文只启动 Python 所需的服务，省略 Go 部署使用的 `kvrocks`。
+[Compose 配置](../docker/docker-compose-base.yml) 中，`minio` 使用 `pgsty/silo` 镜像提供 S3 接口，`redis` 使用 Valkey 8 处理 Python 缓存和任务队列。
 
-核对 [docker/.env](../docker/.env) 中的默认值。保留 `DOC_ENGINE=elasticsearch`、`DB_TYPE=mysql`、`METADATA_DB_PROFILE=mysql` 和 `API_PROXY_SCHEME=python`。下列凭据只用于本机调试。
+核对 [docker/.env](../docker/.env) 中的默认值。保留 `DOC_ENGINE=elasticsearch`、`DB_TYPE=mysql` 和 `METADATA_DB_PROFILE=mysql`。下列凭据只用于本机调试。
 
 ```dotenv
 ELASTIC_PASSWORD=infini_rag_flow
@@ -241,7 +241,7 @@ uv run --no-sync bash docker/launch_backend_service.sh data_sync
 ```bash
 cd web
 npm install
-API_PROXY_SCHEME=python npm run dev -- --host 0.0.0.0 --port 9222 --strictPort
+npm run dev -- --host 0.0.0.0 --port 9222 --strictPort
 ```
 
 浏览器打开 `http://127.0.0.1:9222`。Vite 的 `python` 代理已将 `/api` 和 `/v1` 转发到 `127.0.0.1:9380`。管理接口 `/api/v1/admin` 转发到 `127.0.0.1:9381`，需要 Admin Server 运行。[Vite 代理配置](../web/vite.config.ts)
@@ -258,10 +258,10 @@ curl -fsS http://127.0.0.1:9222/api/v1/system/ping
 安装依赖后，在 `web/` 目录执行以下命令。产物位于 `web/dist/`。[镜像构建命令](../Dockerfile)
 
 ```bash
-API_PROXY_SCHEME=python NODE_OPTIONS=--max-old-space-size=8192 \
+NODE_OPTIONS=--max-old-space-size=8192 \
   VITE_BUILD_SOURCEMAP=false VITE_MINIFY=esbuild npm run build
 
-API_PROXY_SCHEME=python npm run preview -- \
+npm run preview -- \
   --host 0.0.0.0 --port 4173 --strictPort
 ```
 
@@ -315,7 +315,7 @@ EOF
 | 现象 | 检查方法 |
 | --- | --- |
 | `9380` 无法连接 | 查看 API 终端中的数据库初始化、迁移和服务启动日志，等待 API 就绪 |
-| `9380` 返回 `pong`，`9222` 无法访问 | 检查 Vite 是否启动及 `API_PROXY_SCHEME=python` 是否生效 |
+| `9380` 返回 `pong`，`9222` 无法访问 | 检查 Vite 是否启动，并核对 Vite 指向的 API 端口 |
 | 上传成功，解析任务一直等待 | 确认已触发文档解析、Worker 已启动，且 Redis 心跳持续更新。确认 API 和 Worker 使用同一套 Redis 和 MySQL 配置 |
 | Worker 启动时报 jemalloc 错误 | 安装 `pkg-config` 和 `libjemalloc-dev`，检查 `pkg-config --variable=libdir jemalloc` |
 | 解析报错或切片数量为 0 | 查看文档的处理进度及 Worker 日志，检查文件格式、解析模板、切片配置和所需解析模型资源 |

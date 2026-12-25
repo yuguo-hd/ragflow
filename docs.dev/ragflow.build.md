@@ -2,7 +2,7 @@
 
 本文在 Linux x86_64 主机上构建本地镜像，用 Docker Compose 启动 **CPU 版 Python 服务**，最后上传文档并验证问答。默认使用 Elasticsearch、MySQL、MinIO 和 Valkey。只想运行官方镜像可直接看[快速开始](ragflow.quickstart.md)。
 
-首次安装按第 1～9 步执行。每一步成功后再继续。已有 v0.27.3 源码的读者可跳过克隆。若构建时已报 `tokenizer asset ... is missing`，从第 3 步的第二条命令继续。
+首次安装按第 1～9 步执行。每一步成功后再继续。已有 v0.27.3 源码的读者可跳过克隆。
 
 ## 1. 检查主机环境
 
@@ -47,7 +47,7 @@ cd ragflow-v0.27.3
 git describe --tags --exact-match HEAD
 ```
 
-## 3. 下载基础资源和分词器
+## 3. 下载基础资源
 
 先下载浏览器、Tika、NLTK 数据及 DeepDoc 等资源。脚本会把文件放在 `ragflow_deps/` 下。
 
@@ -55,28 +55,17 @@ git describe --tags --exact-match HEAD
 uv run ragflow_deps/download_deps.py
 ```
 
-再补齐分词器文件。v0.27.3 的 [基础下载脚本](../ragflow_deps/download_deps.py) 只下载两个 InfiniFlow 模型仓库，而 [主 Dockerfile](../Dockerfile) 在构建 Python 镜像时还会检查四个分词器文件。下面只调用 [Go 依赖脚本](../ragflow_deps/download_go_deps.py) 中的下载函数，无需安装 Go。
-
-```bash
-uv run --no-project --with requests --with huggingface-hub python -c \
-  'from ragflow_deps.download_go_deps import download_tokenizer_assets; download_tokenizer_assets()'
-```
-
 如果无法直连 Hugging Face，可在对应命令的 `uv run` 前加 `HF_ENDPOINT=https://hf-mirror.com`。基础下载脚本还可在文件名后加 `--china-mirrors` 切换部分下载源。
 
 ## 4. 检查下载结果
 
-NLTK 下载失败时，脚本仍可能返回成功。先检查四个分词器文件和四个 NLTK 数据包，避免等到构建或运行时才发现缺失。
+NLTK 下载失败时，脚本仍可能返回成功。先检查四个 NLTK 数据包，避免等到构建或运行时才发现缺失。
 
 ```bash
 (
   cd ragflow_deps || exit 1
   missing=0
   for file in \
-    huggingface.co/BAAI/bge-m3/sentencepiece.bpe.model \
-    huggingface.co/BAAI/bge-large-en-v1.5/vocab.txt \
-    huggingface.co/Qwen/Qwen3-Embedding-0.6B/tokenizer.json \
-    huggingface.co/intfloat/e5-mistral-7b-instruct/tokenizer.json \
     nltk_data/corpora/{wordnet,omw-1.4}.zip \
     nltk_data/tokenizers/{punkt,punkt_tab}.zip
   do
@@ -86,11 +75,11 @@ NLTK 下载失败时，脚本仍可能返回成功。先检查四个分词器文
     fi
   done
   [ "$missing" -eq 0 ] || exit 1
-  echo "8 个文件均已就绪"
+  echo "4 个文件均已就绪"
 )
 ```
 
-看到“8 个文件均已就绪”后继续。分词器缺失时重试第 3 步的第二条命令。NLTK 缺失时按文末的 [NLTK 补下载步骤](#依赖镜像找不到-nltk_data) 处理，再重新检查。
+看到“4 个文件均已就绪”后继续。NLTK 缺失时按文末的 [NLTK 补下载步骤](#依赖镜像找不到-nltk_data) 处理，再重新检查。
 
 ## 5. 构建依赖镜像
 
@@ -131,7 +120,7 @@ cd docker
 | --- | --- |
 | `RAGFLOW_IMAGE` | 将整行改为 `RAGFLOW_IMAGE=ragflow:v0_27_3`，与第 6 步一致 |
 | `ADMIN_DEFAULT_PASSWORD` | 将示例密码换成自己的管理员密码，保存好供首次登录使用 |
-| `DEVICE`、`API_PROXY_SCHEME` | 保持默认的 `cpu` 和 `python` |
+| `DEVICE` | 保持默认的 `cpu` |
 | `DOC_ENGINE`、`DB_TYPE` | 保持默认的 `elasticsearch` 和 `mysql` |
 | `SVR_WEB_HTTP_PORT` | 默认 `80`。若已占用，可改为 `8080`，后续访问地址也要加 `:8080` |
 
@@ -197,7 +186,6 @@ docker compose logs --tail=50 mysql redis es01 minio
 
 | 第 6 步报错 | 处理方法 |
 | --- | --- |
-| `tokenizer asset ... is missing` | 构建遇到第一个缺失文件就会退出。回到第 4 步检查全部文件，补齐后依次重做第 5、6 步。 |
 | `"/chromedriver-linux64-121-0-6167-85": not found` | 确认第 3 步已下载该文件，核对第 6 步日志中的依赖镜像标签和 builder，再从第 5 步重建。 |
 
 宿主机补齐文件后，只重试第 6 步仍会挂载旧镜像。通常可以保留 Docker 构建缓存。
@@ -218,8 +206,6 @@ docker compose images ragflow-cpu
 
 重复第 8、9 步的检查。已有管理员的密码通过账号管理修改。若仍看到旧网页，在浏览器开发者工具中禁用缓存并刷新，对比页面请求的 JS 文件名与容器内 `/ragflow/web/dist/index.html` 的引用，再检查自定义挂载、反向代理和 CDN 缓存。
 
-### 其他版本与运行模式
+### 其他版本
 
-构建 v0.26.4 或 v0.27.2 时，使用各自的源码、下载脚本和独立的镜像标签。这两个版本的主 Dockerfile 没有第 3 步的四项分词器检查。
-
-v0.27.3 的 Python 发行源码缺少 `Dockerfile_go` 所需的 `cmd/` 目录。本文构建的镜像用于 Python 部署。若要启用 Go 或 hybrid，先确认镜像包含对应的 Go 二进制，并核对 [启动脚本](../docker/entrypoint.sh) 和 [Go Compose 配置](../docker/docker-compose-go.yml)。
+构建 v0.26.4 或 v0.27.2 时，使用各自的源码、下载脚本和独立的镜像标签。

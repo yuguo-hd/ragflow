@@ -191,19 +191,11 @@ def test_parser_txt_keeps_loose_text_between_and_after_blocks():
 # with the Go engine, loaded from the JSON fixture below (so the two engines
 # can no longer drift). They must all currently PASS on both engines.
 #
-# The fixture lives in the Go package's testdata because //go:embed requires
-# the file to sit inside the package directory tree; the Python mirror reads
-# the same file by absolute repo-root path.
-_REPO_ROOT = Path(__file__).resolve().parents[4]
-_UNIFIED_HTML_FIXTURE = _REPO_ROOT / "internal/parser/parser/testdata/unified_html_cases.json"
+_UNIFIED_HTML_FIXTURE = Path(__file__).with_name("testdata") / "unified_html_cases.json"
 _UNIFIED_HTML_CASES = [(c["name"], c["html"], c["want"]) for c in json.loads(_UNIFIED_HTML_FIXTURE.read_text())]
 
 
 def _merge_one_block(html):
-    # Use read_text_recursively + merge_block_text (not parser_txt) so block
-    # boundaries survive as separate list entries and no "#" heading prefix or
-    # chunk-merge join is applied — enabling a 1:1 comparison with the Go
-    # per-block output.
     soup = BeautifulSoup(html, "html.parser")
     temp = []
     RAGFlowHtmlParser.read_text_recursively(soup, temp)
@@ -212,7 +204,7 @@ def _merge_one_block(html):
 
 
 @pytest.mark.parametrize("name,html,want", _UNIFIED_HTML_CASES)
-def test_unified_html_semantics_parity(name, html, want):
+def test_unified_html_semantics(name, html, want):
     assert _merge_one_block(html) == [want]
 
 

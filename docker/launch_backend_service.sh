@@ -12,10 +12,10 @@ usage() {
     echo "  --debug         Enable debug mode and debug-level logging"
     echo
     echo "Available service types:"
-    echo "  ragflow         Start RAGFlow server based on API_PROXY_SCHEME"
-    echo "  task_executor   Start task workers based on API_PROXY_SCHEME"
-    echo "  admin           Start Admin server based on API_PROXY_SCHEME"
-    echo "  data_sync       Start the data source syncer based on API_PROXY_SCHEME"
+    echo "  ragflow         Start RAGFlow server"
+    echo "  task_executor   Start task workers"
+    echo "  admin           Start Admin server"
+    echo "  data_sync       Start the data source syncer"
     echo
     echo "Examples:"
     echo "  $0"
@@ -98,23 +98,12 @@ task_exe(){
     local task_id=$1
     local task_name="task_executor.py for task $task_id"
     local -a task_cmd=("$PY" "rag/svr/task_executor.py" "-i" "$task_id")
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        prepare_for_go
-        task_name="ragflow_server --ingestor"
-        task_cmd=("bin/ragflow_server" "--ingestor")
-        if [[ "$DEBUG_MODE" -eq 1 ]]; then
-            task_cmd+=("--log-level" "debug")
-        fi
-    fi
+
     local retry_count=0
     while ! $STOP && [ $retry_count -lt $MAX_RETRIES ]; do
         echo "Starting ${task_cmd[*]} (Attempt $((retry_count+1)))"
         EXIT_CODE=0
-        if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-            "${task_cmd[@]}" || EXIT_CODE=$?
-        else
-            LD_PRELOAD=$JEMALLOC_PATH "${task_cmd[@]}" || EXIT_CODE=$?
-        fi
+        LD_PRELOAD=$JEMALLOC_PATH "${task_cmd[@]}" || EXIT_CODE=$?
         if [ $EXIT_CODE -eq 0 ]; then
             echo "$task_name exited successfully."
             break
@@ -135,14 +124,7 @@ task_exe(){
 run_server(){
     local server_name="ragflow_server.py"
     local -a server_cmd=("$PY" "api/ragflow_server.py")
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        prepare_for_go
-        server_name="ragflow_server"
-        server_cmd=("bin/ragflow_server" "--api")
-        if [[ "$DEBUG_MODE" -eq 1 ]]; then
-            server_cmd+=("--log-level" "debug")
-        fi
-    elif [[ "$DEBUG_MODE" -eq 1 ]]; then
+    if [[ "$DEBUG_MODE" -eq 1 ]]; then
         server_cmd+=("--debug")
     fi
     local retry_count=0
@@ -170,14 +152,7 @@ run_server(){
 run_admin_server(){
     local server_name="admin_server.py"
     local -a server_cmd=("$PY" "admin/server/admin_server.py")
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        prepare_for_go
-        server_name="admin_server"
-        server_cmd=("bin/ragflow_server" "--admin")
-        if [[ "$DEBUG_MODE" -eq 1 ]]; then
-            server_cmd+=("--log-level" "debug")
-        fi
-    fi
+
     local retry_count=0
     while ! $STOP && [ $retry_count -lt $MAX_RETRIES ]; do
         echo "Starting ${server_cmd[*]} (Attempt $((retry_count+1)))"
@@ -202,14 +177,7 @@ run_admin_server(){
 run_data_sync(){
     local server_name="sync_data_source.py"
     local -a sync_cmd=("$PY" "rag/svr/sync_data_source.py")
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        prepare_for_go
-        server_name="ragflow_server --syncer"
-        sync_cmd=("bin/ragflow_server" "--syncer")
-        if [[ "$DEBUG_MODE" -eq 1 ]]; then
-            sync_cmd+=("--log-level" "debug")
-        fi
-    fi
+
     local retry_count=0
     while ! $STOP && [ $retry_count -lt $MAX_RETRIES ]; do
         echo "Starting ${sync_cmd[*]} (Attempt $((retry_count+1)))"
@@ -245,32 +213,7 @@ run_migrations() {
         return 0
     fi
 
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        # The Go backend owns the model provider tables. --migrate is a
-        # standalone action: it runs the migrations and exits, so it is
-        # independent of any server actually starting.
-        echo "Running model provider table migrations (go)..."
-        bin/ragflow_server --migrate
-    else
-        # run_migrations.sh selects mysql_migration.py or postgres_migration.py
-        # from DB_TYPE for postgres in-place upgrades (#18755 / #18756).
-        tools/scripts/run_migrations.sh
-    fi
-}
-
-prepare_for_go() {
-    if [ -d /usr/share/infinity/resource ]; then
-        echo "Resource directory already exists. Skipping preparation."
-        return
-    fi
-    mkdir -p /usr/share/infinity/resource
-    if [ "$NEED_MIRROR" == "1" ]; then
-        git clone --depth 1 --single-branch https://gitee.com/infiniflow/resource /tmp/resource;
-    else
-        git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource;
-    fi
-    cp -r /tmp/resource/* /usr/share/infinity/resource
-    rm -rf /tmp/resource
+    tools/scripts/run_migrations.sh
 }
 
 START_RAGFLOW=0
@@ -318,7 +261,7 @@ for arg in "$@"; do
   esac
 done
 
-if [[ "$DEBUG_MODE" -eq 1 && "${API_PROXY_SCHEME}" != "go" ]]; then
+if [[ "$DEBUG_MODE" -eq 1 ]]; then
   export LOG_LEVELS="root=DEBUG"
 fi
 
@@ -327,7 +270,7 @@ if [[ "$SERVICE_SELECTED" -eq 0 ]]; then
   START_TASK_EXECUTOR=1
 fi
 
-if [[ "$START_TASK_EXECUTOR" -eq 1 && "${API_PROXY_SCHEME}" != "go" ]]; then
+if [[ "$START_TASK_EXECUTOR" -eq 1 ]]; then
   if ! JEMALLOC_PATH=$(pkg-config --variable=libdir jemalloc)/libjemalloc.so; then
     echo "Python task executor requires pkg-config and jemalloc development files." >&2
     exit 1
@@ -335,13 +278,7 @@ if [[ "$START_TASK_EXECUTOR" -eq 1 && "${API_PROXY_SCHEME}" != "go" ]]; then
 fi
 
 if [[ "$START_RAGFLOW" -eq 1 ]]; then
-  # The Go backend owns the schema when it serves the API, so skip the
-  # Python-side table creation then. A Go-only deployment may not ship the api
-  # package at all, and letting both sides create tables makes them fight over
-  # the same schema.
-  if [[ "${API_PROXY_SCHEME}" != "go" ]]; then
-    ensure_db_init
-  fi
+  ensure_db_init
   run_migrations
 fi
 

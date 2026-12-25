@@ -7,6 +7,7 @@ on:
     branches:
       - 'main'
       - '*.*.*'
+      - 'v0_27_3'
     paths-ignore:
       - 'docs/**'
       - '*.md'
@@ -43,8 +44,6 @@ jobs:
     outputs:
       http_api_test_level: ${{ steps.test_level.outputs.http_api_test_level }}
       has_python_changes: ${{ steps.detect_changes.outputs.has_python_changes }}
-      has_web_changes: ${{ steps.detect_changes.outputs.has_web_changes }}
-      api_proxy_schemes: ${{ steps.detect_changes.outputs.api_proxy_schemes }}
     steps:
       - name: Ensure workspace ownership
         run: |
@@ -206,9 +205,7 @@ jobs:
 
             while IFS= read -r file; do
               case "$file" in
-                # Docker, test, SDK, and workflow changes can alter either server path.
-                # build.sh also controls the C++/native build, so it must trigger native backend.
-                Dockerfile|Dockerfile_ci|docker/**|.github/workflows/**|sdk/**|build.sh)
+                Dockerfile*|docker/**|.github/workflows/**|sdk/**|ragflow_deps/**|uv.lock)
                   has_python=true
                   ;;
                 test/unit_test/**)
@@ -228,20 +225,8 @@ jobs:
             fi
           fi
 
-          if [[ "$has_python" == "true" ]]; then
-            api_proxy_schemes='["python"]'
-          elif [[ "$has_python" == "true" ]]; then
-            api_proxy_schemes='["python"]'
-          elif [[ "$has_web" == "true" ]]; then
-            api_proxy_schemes='["web"]'
-          else
-            api_proxy_schemes='["python"]'
-          fi
-
           echo "has_python_changes=${has_python}" >> $GITHUB_OUTPUT
-          echo "has_web_changes=${has_web}"       >> $GITHUB_OUTPUT
-          echo "api_proxy_schemes=${api_proxy_schemes}" >> $GITHUB_OUTPUT
-          echo "Python: ${has_python}, Web: ${has_web}, proxy schemes: ${api_proxy_schemes}"
+          echo "Python: ${has_python}, Web: ${has_web}"
 
       - name: Prepare Python test environment
         if: steps.detect_changes.outputs.has_python_changes == 'true'
@@ -339,21 +324,15 @@ jobs:
 
 
   ragflow_tests_infinity:
-    name: ragflow_tests_infinity (${{ matrix.api_proxy_scheme }})
+    name: ragflow_tests_infinity (${{ needs.ragflow_preflight.outputs.has_python_changes == 'true' && 'python' || 'web' }})
     needs: ragflow_preflight
     if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && (github.event.action != 'labeled' || github.event.label.name == 'ci')) }}
     runs-on: [ "self-hosted", "ragflow-test" ]
-    strategy:
-      fail-fast: false
-      matrix:
-        api_proxy_scheme: ${{ fromJSON(needs.ragflow_preflight.outputs.api_proxy_schemes) }}
     env:
       DOC_ENGINE: infinity
-      API_PROXY_SCHEME: ${{ matrix.api_proxy_scheme }}
-      RAGFLOW_IMAGE: infiniflow/ragflow:${{ github.run_id }}-infinity-${{ matrix.api_proxy_scheme }}
+      RAGFLOW_IMAGE: infiniflow/ragflow:${{ github.run_id }}-infinity
       HTTP_API_TEST_LEVEL: ${{ needs.ragflow_preflight.outputs.http_api_test_level }}
       HAS_PYTHON: ${{ needs.ragflow_preflight.outputs.has_python_changes }}
-      HAS_WEB: ${{ needs.ragflow_preflight.outputs.has_web_changes }}
     steps:
       - name: Ensure workspace ownership
         if: always()
@@ -376,23 +355,15 @@ jobs:
           RUNNER_WORKSPACE_PREFIX=${RUNNER_WORKSPACE_PREFIX:-${HOME}}
           BUILD_LOCK_FILE=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/docker-build.lock
           mkdir -p "$(dirname "${BUILD_LOCK_FILE}")"
-          # Pass the Gitee personal access token to the Docker build via --build-arg GITEE_TOKEN.
-          # Dockerfile_go / Dockerfile_ci read it from ARG GITEE_TOKEN (NOT a BuildKit secret),
-          # so the runner must expose GITEE_TOKEN as an environment variable (e.g. via the
-          # runner's docker-compose `environment:` mapping sourced from its .env file).
-          # Pick the Dockerfile matching the API proxy scheme:
-          #   - go  -> Dockerfile_go  (Go-native image)
-          #   - *   -> Dockerfile_ci  (Python/legacy image)
-          DOCKERFILE=Dockerfile_ci
           (
             flock -w 10800 9 || { echo "Timed out waiting for the shared Docker build slot" >&2; exit 1; }
-            echo "Acquired Docker build slot for ${DOC_ENGINE}/${API_PROXY_SCHEME} (dockerfile=${DOCKERFILE})"
+            echo "Acquired Docker build slot for ${DOC_ENGINE}"
             ##sudo docker pull ubuntu:24.04
-            sudo DOCKER_BUILDKIT=1 docker build --build-arg NEED_MIRROR=1 --build-arg HTTPS_PROXY=${HTTPS_PROXY} --build-arg HTTP_PROXY=${HTTP_PROXY} --build-arg GITEE_TOKEN=${GITEE_TOKEN} -f "${DOCKERFILE}" -t ${RAGFLOW_IMAGE} .
+            sudo DOCKER_BUILDKIT=1 docker build --build-arg NEED_MIRROR=1 --build-arg HTTPS_PROXY="${HTTPS_PROXY:-}" --build-arg HTTP_PROXY="${HTTP_PROXY:-}" -f Dockerfile_ci -t "${RAGFLOW_IMAGE}" .
           ) 9>"${BUILD_LOCK_FILE}"
 
       - name: Prepare Python test environment
-        if: env.API_PROXY_SCHEME != 'web'
+        if: env.HAS_PYTHON == 'true'
         run: |
           git config --global url."https://oauth2:${GITEE_TOKEN}@gitee.com/".insteadOf "https://gitee.com/"
           uv sync --python 3.13 --group test --frozen
@@ -406,10 +377,10 @@ jobs:
           ## ss already installed
           ##sudo apt update && sudo apt install -y iproute2
           RUNNER_WORKSPACE_PREFIX=${RUNNER_WORKSPACE_PREFIX:-${HOME}}
-          COMPOSE_PROJECT_NAME="${GITHUB_RUN_ID}-${DOC_ENGINE}-${API_PROXY_SCHEME}"
+          COMPOSE_PROJECT_NAME="${GITHUB_RUN_ID}-${DOC_ENGINE}"
           echo "COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME}" >> ${GITHUB_ENV}
           echo "RAGFLOW_CONTAINER=${COMPOSE_PROJECT_NAME}-ragflow-cpu-1" >> ${GITHUB_ENV}
-          ARTIFACTS_DIR=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}/${API_PROXY_SCHEME}
+          ARTIFACTS_DIR=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}
           echo "ARTIFACTS_DIR=${ARTIFACTS_DIR}" >> ${GITHUB_ENV}
           rm -rf "${ARTIFACTS_DIR}" && mkdir -p "${ARTIFACTS_DIR}"
 
@@ -427,7 +398,7 @@ jobs:
           # Engine-specific offset partitions keep concurrent engine jobs from
           # choosing the same host ports when they land on the same self-hosted runner.
           # A lock plus reservation file closes the check/start race between parallel jobs.
-               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 9380 9381 9382 9384 9383 9385 80 443 4222 8222 9900 8123)
+               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6601 9380 9381 9382 9385 80 443)
                PARTITION_SIZE=3000
                # Keep every (base + offset) host port BELOW the Linux ephemeral
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
@@ -583,33 +554,18 @@ jobs:
                MINIO_PORT=$((9000 + PORT_OFFSET))
                MINIO_CONSOLE_PORT=$((9001 + PORT_OFFSET))
                REDIS_PORT=$((6379 + PORT_OFFSET))
-               EXPOSE_NATS_PORT=$((4222 + PORT_OFFSET))
-               NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
                TEI_PORT=$((6380 + PORT_OFFSET))
-               KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
                SVR_HTTP_PORT=$((9380 + PORT_OFFSET))
                ADMIN_SVR_HTTP_PORT=$((9381 + PORT_OFFSET))
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
-               GO_HTTP_PORT=$((9384 + PORT_OFFSET))
-               GO_ADMIN_PORT=$((9383 + PORT_OFFSET))
                SANDBOX_EXECUTOR_MANAGER_PORT=$((9385 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
                SVR_WEB_HTTPS_PORT=$((443 + PORT_OFFSET))
-               EXPOSE_CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
-               CLICKHOUSE_HTTP_PORT=$((8123 + PORT_OFFSET))
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^EXPOSE_NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^GO_HTTP_PORT=/d;/^GO_ADMIN_PORT=/d;/^SANDBOX_EXECUTOR_MANAGER_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^EXPOSE_CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d;/^API_PROXY_SCHEME=/d' .env
-          # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
-          # container, so the Go server process reads COMPOSE_PROFILES and
-          # TEI_MODEL from .env-go (not .env). Without syncing these two,
-          # the Go server's checkModelAvailable TEI bypass never triggers
-          # because .env-go's COMPOSE_PROFILES lacks "tei-", causing
-          # PATCH /models/default to fail for the Builtin/Local embedding
-          # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env-go
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SANDBOX_EXECUTOR_MANAGER_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -621,54 +577,30 @@ jobs:
                  echo "MINIO_PORT=${MINIO_PORT}"
                  echo "MINIO_CONSOLE_PORT=${MINIO_CONSOLE_PORT}"
                  echo "REDIS_PORT=${REDIS_PORT}"
-                 echo "KVROCKS_PORT=${KVROCKS_PORT}"
-                 echo "EXPOSE_NATS_PORT=${EXPOSE_NATS_PORT}"
-                 echo "NATS_MONITORING_PORT=${NATS_MONITORING_PORT}"
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
                  echo "ADMIN_SVR_HTTP_PORT=${ADMIN_SVR_HTTP_PORT}"
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
-                 echo "GO_HTTP_PORT=${GO_HTTP_PORT}"
-                 echo "GO_ADMIN_PORT=${GO_ADMIN_PORT}"
                  echo "SANDBOX_EXECUTOR_MANAGER_PORT=${SANDBOX_EXECUTOR_MANAGER_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
                  echo "SVR_WEB_HTTPS_PORT=${SVR_WEB_HTTPS_PORT}"
-                 echo "EXPOSE_CLICKHOUSE_TCP_PORT=${EXPOSE_CLICKHOUSE_TCP_PORT}"
-                 echo "CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT}"
-                 echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
+                 echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,tei-cpu,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
                  echo "RAGFLOW_IMAGE=${RAGFLOW_IMAGE}"
                  echo "DOC_ENGINE=${DOC_ENGINE}"
-                 echo "API_PROXY_SCHEME=${API_PROXY_SCHEME}"
                } >> .env
-          # Sync COMPOSE_PROFILES and TEI_MODEL into .env-go so the Go
-          # server container (env_file: .env-go) sees the same TEI bypass
-          # config as the Python container. Only these two affect the
-          # in-process checkModelAvailable logic; other .env keys are
-          # either yml-interpolation-only or already correct in .env-go.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
-               {
-                 echo ""
-                 echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
-                 echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
-               } >> .env-go
                RAGFLOW_HTTP_PORT=${SVR_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
                echo "HOST_ADDRESS=http://host.docker.internal:${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
 
-               sed -i \
-                 -e 's#${NATS_PORT:-4222}:4222#${EXPOSE_NATS_PORT}:4222#' \
-                 -e 's#"8222:8222"#"${NATS_MONITORING_PORT}:8222"#' \
-                 docker-compose-base.yml
-
-               # Patch entrypoint.sh for coverage
-               sed -i '/"\$PY" api\/ragflow_server.py \${INIT_SUPERUSER_ARGS} &/c\   echo "Ensuring coverage is installed..."\n      "$PY" -m pip install coverage -i https://mirrors.aliyun.com/pypi/simple\n     export COVERAGE_FILE=/ragflow/logs/.coverage\n        echo "Starting ragflow_server with coverage..."\n        "$PY" -m coverage run --source=./api/apps --omit="*/tests/*,*/migrations/*" -a api/ragflow_server.py ${INIT_SUPERUSER_ARGS} &' ./entrypoint.sh
+               # Instrument the Python API launched by the mounted entrypoint.
+               if [[ "${HAS_PYTHON}" == "true" ]]; then
+                 api_command='"$PY" api/ragflow_server.py'
+                 grep -Fq "${api_command}" entrypoint.sh
+                 sed -i '/run_with_restart "RAGFlow server"/i\    "$PY" -m pip install coverage -i https://mirrors.aliyun.com/pypi/simple\n    export COVERAGE_FILE=/ragflow/logs/.coverage' entrypoint.sh
+                 sed -i 's|"$PY" api/ragflow_server.py|"$PY" -m coverage run --source=./api/apps --omit="*/tests/*,*/migrations/*" -a api/ragflow_server.py|' entrypoint.sh
+               fi
 
 
       - name: Start ragflow:nightly for Infinity
@@ -679,7 +611,7 @@ jobs:
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Run sdk tests against Infinity
-        if: env.API_PROXY_SCHEME == 'python'
+        if: env.HAS_PYTHON == 'true'
         run: |
           export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PROXY=""; export HTTPS_PROXY=""; export NO_PROXY=""
           svc_ready=0
@@ -700,7 +632,7 @@ jobs:
           source .venv/bin/activate && set -o pipefail; DOC_ENGINE=infinity pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} --junitxml=pytest-infinity-sdk.xml --cov=sdk/python/ragflow_sdk --cov-branch --cov-report=xml:coverage-infinity-sdk.xml --durations=100 test/testcases/test_sdk_api 2>&1 | tee infinity_sdk_test.log
 
       - name: Run New RESTFUL api tests against Infinity
-        if: env.API_PROXY_SCHEME != 'web'
+        if: env.HAS_PYTHON == 'true'
         run: |
           export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PROXY=""; export HTTPS_PROXY=""; export NO_PROXY=""
           svc_ready=0
@@ -720,7 +652,7 @@ jobs:
           source .venv/bin/activate && set -o pipefail; DOC_ENGINE=infinity pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} --durations=100 test/testcases/restful_api 2>&1 | tee infinity_restful_api_test.log
 
       - name: RAGFlow CLI retrieval test Infinity
-        if: env.API_PROXY_SCHEME == 'python'
+        if: env.HAS_PYTHON == 'true'
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
@@ -831,7 +763,7 @@ jobs:
           run_cli "${LOG_FILE}" $CLI --type user --host "$USER_HOST" --port "$USER_PORT" --username "$EMAIL" --password "$PASS" command "Benchmark 16 100 search 'what are these documents about' on datasets '$DATASET'"
 
       - name: Stop ragflow to save coverage Infinity
-        if: ${{ !cancelled() && env.API_PROXY_SCHEME == 'python' }}
+        if: ${{ !cancelled() && env.HAS_PYTHON == 'true' }}
         run: |
           # Send SIGINT to ragflow_server.py to trigger coverage save
           PID=$(sudo docker exec ${RAGFLOW_CONTAINER} ps aux | grep "ragflow_server.py" | grep -v grep | awk '{print $2}' | head -n 1)
@@ -846,7 +778,7 @@ jobs:
           sudo docker compose -f docker/docker-compose.yml -p ${COMPOSE_PROJECT_NAME} stop
 
       - name: Generate server coverage report Infinity
-        if: ${{ !cancelled() && env.API_PROXY_SCHEME == 'python' }}
+        if: ${{ !cancelled() && env.HAS_PYTHON == 'true' }}
         run: |
           # .coverage file should be in docker/ragflow-logs/.coverage
           if [ -f docker/ragflow-logs/.coverage ]; then
@@ -880,7 +812,7 @@ jobs:
         run: |
           set -uo pipefail
           RUNNER_WORKSPACE_PREFIX="${RUNNER_WORKSPACE_PREFIX:-${HOME}}"
-          ARTIFACTS_DIR="${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}/${API_PROXY_SCHEME}"
+          ARTIFACTS_DIR="${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}"
           LOG_DEST="${ARTIFACTS_DIR}/ragflow-logs-infinity"
           mkdir -p "${ARTIFACTS_DIR}"
           if [ -d docker/ragflow-logs ]; then
@@ -918,21 +850,15 @@ jobs:
 
 
   ragflow_tests_elasticsearch:
-    name: ragflow_tests_elasticsearch (${{ matrix.api_proxy_scheme }})
+    name: ragflow_tests_elasticsearch (${{ needs.ragflow_preflight.outputs.has_python_changes == 'true' && 'python' || 'web' }})
     needs: ragflow_preflight
     if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && (github.event.action != 'labeled' || github.event.label.name == 'ci')) }}
     runs-on: [ "self-hosted", "ragflow-test" ]
-    strategy:
-      fail-fast: false
-      matrix:
-        api_proxy_scheme: ${{ fromJSON(needs.ragflow_preflight.outputs.api_proxy_schemes) }}
     env:
       DOC_ENGINE: elasticsearch
-      API_PROXY_SCHEME: ${{ matrix.api_proxy_scheme }}
-      RAGFLOW_IMAGE: infiniflow/ragflow:${{ github.run_id }}-elasticsearch-${{ matrix.api_proxy_scheme }}
+      RAGFLOW_IMAGE: infiniflow/ragflow:${{ github.run_id }}-elasticsearch
       HTTP_API_TEST_LEVEL: ${{ needs.ragflow_preflight.outputs.http_api_test_level }}
       HAS_PYTHON: ${{ needs.ragflow_preflight.outputs.has_python_changes }}
-      HAS_WEB: ${{ needs.ragflow_preflight.outputs.has_web_changes }}
     steps:
       - name: Ensure workspace ownership
         if: always()
@@ -955,23 +881,15 @@ jobs:
           RUNNER_WORKSPACE_PREFIX=${RUNNER_WORKSPACE_PREFIX:-${HOME}}
           BUILD_LOCK_FILE=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/docker-build.lock
           mkdir -p "$(dirname "${BUILD_LOCK_FILE}")"
-          # Pass the Gitee personal access token to the Docker build via --build-arg GITEE_TOKEN.
-          # Dockerfile_go / Dockerfile_ci read it from ARG GITEE_TOKEN (NOT a BuildKit secret),
-          # so the runner must expose GITEE_TOKEN as an environment variable (e.g. via the
-          # runner's docker-compose `environment:` mapping sourced from its .env file).
-          # Pick the Dockerfile matching the API proxy scheme:
-          #   - go  -> Dockerfile_go  (Go-native image)
-          #   - *   -> Dockerfile_ci  (Python/legacy image)
-          DOCKERFILE=Dockerfile_ci
           (
             flock -w 10800 9 || { echo "Timed out waiting for the shared Docker build slot" >&2; exit 1; }
-            echo "Acquired Docker build slot for ${DOC_ENGINE}/${API_PROXY_SCHEME} (dockerfile=${DOCKERFILE})"
+            echo "Acquired Docker build slot for ${DOC_ENGINE}"
             ##sudo docker pull ubuntu:24.04
-            sudo DOCKER_BUILDKIT=1 docker build --build-arg NEED_MIRROR=1 --build-arg HTTPS_PROXY=${HTTPS_PROXY} --build-arg HTTP_PROXY=${HTTP_PROXY} --build-arg GITEE_TOKEN=${GITEE_TOKEN} -f "${DOCKERFILE}" -t ${RAGFLOW_IMAGE} .
+            sudo DOCKER_BUILDKIT=1 docker build --build-arg NEED_MIRROR=1 --build-arg HTTPS_PROXY="${HTTPS_PROXY:-}" --build-arg HTTP_PROXY="${HTTP_PROXY:-}" -f Dockerfile_ci -t "${RAGFLOW_IMAGE}" .
           ) 9>"${BUILD_LOCK_FILE}"
 
       - name: Prepare Python test environment
-        if: env.API_PROXY_SCHEME != 'web'
+        if: env.HAS_PYTHON == 'true'
         run: |
           git config --global url."https://oauth2:${GITEE_TOKEN}@gitee.com/".insteadOf "https://gitee.com/"
           uv sync --python 3.13 --group test --frozen
@@ -985,10 +903,10 @@ jobs:
           ## ss already installed
           ##sudo apt update && sudo apt install -y iproute2
           RUNNER_WORKSPACE_PREFIX=${RUNNER_WORKSPACE_PREFIX:-${HOME}}
-          COMPOSE_PROJECT_NAME="${GITHUB_RUN_ID}-${DOC_ENGINE}-${API_PROXY_SCHEME}"
+          COMPOSE_PROJECT_NAME="${GITHUB_RUN_ID}-${DOC_ENGINE}"
           echo "COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME}" >> ${GITHUB_ENV}
           echo "RAGFLOW_CONTAINER=${COMPOSE_PROJECT_NAME}-ragflow-cpu-1" >> ${GITHUB_ENV}
-          ARTIFACTS_DIR=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}/${API_PROXY_SCHEME}
+          ARTIFACTS_DIR=${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}
           echo "ARTIFACTS_DIR=${ARTIFACTS_DIR}" >> ${GITHUB_ENV}
           rm -rf "${ARTIFACTS_DIR}" && mkdir -p "${ARTIFACTS_DIR}"
 
@@ -1006,7 +924,7 @@ jobs:
           # Engine-specific offset partitions keep concurrent engine jobs from
           # choosing the same host ports when they land on the same self-hosted runner.
           # A lock plus reservation file closes the check/start race between parallel jobs.
-               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 9380 9381 9382 9384 9383 9385 80 443 4222 8222 9900 8123)
+               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6601 9380 9381 9382 9385 80 443)
                PARTITION_SIZE=3000
                # Keep every (base + offset) host port BELOW the Linux ephemeral
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
@@ -1162,33 +1080,18 @@ jobs:
                MINIO_PORT=$((9000 + PORT_OFFSET))
                MINIO_CONSOLE_PORT=$((9001 + PORT_OFFSET))
                REDIS_PORT=$((6379 + PORT_OFFSET))
-               EXPOSE_NATS_PORT=$((4222 + PORT_OFFSET))
-               NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
                TEI_PORT=$((6380 + PORT_OFFSET))
-               KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
                SVR_HTTP_PORT=$((9380 + PORT_OFFSET))
                ADMIN_SVR_HTTP_PORT=$((9381 + PORT_OFFSET))
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
-               GO_HTTP_PORT=$((9384 + PORT_OFFSET))
-               GO_ADMIN_PORT=$((9383 + PORT_OFFSET))
                SANDBOX_EXECUTOR_MANAGER_PORT=$((9385 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
                SVR_WEB_HTTPS_PORT=$((443 + PORT_OFFSET))
-               EXPOSE_CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
-               CLICKHOUSE_HTTP_PORT=$((8123 + PORT_OFFSET))
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^EXPOSE_NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^GO_HTTP_PORT=/d;/^GO_ADMIN_PORT=/d;/^SANDBOX_EXECUTOR_MANAGER_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^EXPOSE_CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d;/^API_PROXY_SCHEME=/d' .env
-          # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
-          # container, so the Go server process reads COMPOSE_PROFILES and
-          # TEI_MODEL from .env-go (not .env). Without syncing these two,
-          # the Go server's checkModelAvailable TEI bypass never triggers
-          # because .env-go's COMPOSE_PROFILES lacks "tei-", causing
-          # PATCH /models/default to fail for the Builtin/Local embedding
-          # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env-go
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SANDBOX_EXECUTOR_MANAGER_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -1200,58 +1103,30 @@ jobs:
                  echo "MINIO_PORT=${MINIO_PORT}"
                  echo "MINIO_CONSOLE_PORT=${MINIO_CONSOLE_PORT}"
                  echo "REDIS_PORT=${REDIS_PORT}"
-                 echo "KVROCKS_PORT=${KVROCKS_PORT}"
-                 echo "EXPOSE_NATS_PORT=${EXPOSE_NATS_PORT}"
-                 echo "NATS_MONITORING_PORT=${NATS_MONITORING_PORT}"
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
                  echo "ADMIN_SVR_HTTP_PORT=${ADMIN_SVR_HTTP_PORT}"
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
-                 echo "GO_HTTP_PORT=${GO_HTTP_PORT}"
-                 echo "GO_ADMIN_PORT=${GO_ADMIN_PORT}"
                  echo "SANDBOX_EXECUTOR_MANAGER_PORT=${SANDBOX_EXECUTOR_MANAGER_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
                  echo "SVR_WEB_HTTPS_PORT=${SVR_WEB_HTTPS_PORT}"
-                 echo "EXPOSE_CLICKHOUSE_TCP_PORT=${EXPOSE_CLICKHOUSE_TCP_PORT}"
-                 echo "CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT}"
-                 if [ "${API_PROXY_SCHEME}" = "go" ]; then
-                   echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql,clickhouse"
-                 else
-                   echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
-                 fi
+                 echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,tei-cpu,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
                  echo "RAGFLOW_IMAGE=${RAGFLOW_IMAGE}"
                  echo "DOC_ENGINE=${DOC_ENGINE}"
-                 echo "API_PROXY_SCHEME=${API_PROXY_SCHEME}"
                } >> .env
-          # Sync COMPOSE_PROFILES and TEI_MODEL into .env-go so the Go
-          # server container (env_file: .env-go) sees the same TEI bypass
-          # config as the Python container. Only these two affect the
-          # in-process checkModelAvailable logic; other .env keys are
-          # either yml-interpolation-only or already correct in .env-go.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
-               {
-                 echo ""
-                 echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
-                 echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
-               } >> .env-go
                RAGFLOW_HTTP_PORT=${SVR_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
                echo "HOST_ADDRESS=http://host.docker.internal:${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
 
-               sed -i \
-                 -e 's#${NATS_PORT:-4222}:4222#${EXPOSE_NATS_PORT}:4222#' \
-                 -e 's#"8222:8222"#"${NATS_MONITORING_PORT}:8222"#' \
-                 docker-compose-base.yml
-
-               # Patch entrypoint.sh for coverage
-               sed -i '/"\$PY" api\/ragflow_server.py \${INIT_SUPERUSER_ARGS} &/c\   echo "Ensuring coverage is installed..."\n      "$PY" -m pip install coverage -i https://mirrors.aliyun.com/pypi/simple\n     export COVERAGE_FILE=/ragflow/logs/.coverage\n        echo "Starting ragflow_server with coverage..."\n        "$PY" -m coverage run --source=./api/apps --omit="*/tests/*,*/migrations/*" -a api/ragflow_server.py ${INIT_SUPERUSER_ARGS} &' ./entrypoint.sh
+               # Instrument the Python API launched by the mounted entrypoint.
+               if [[ "${HAS_PYTHON}" == "true" ]]; then
+                 api_command='"$PY" api/ragflow_server.py'
+                 grep -Fq "${api_command}" entrypoint.sh
+                 sed -i '/run_with_restart "RAGFlow server"/i\    "$PY" -m pip install coverage -i https://mirrors.aliyun.com/pypi/simple\n    export COVERAGE_FILE=/ragflow/logs/.coverage' entrypoint.sh
+                 sed -i 's|"$PY" api/ragflow_server.py|"$PY" -m coverage run --source=./api/apps --omit="*/tests/*,*/migrations/*" -a api/ragflow_server.py|' entrypoint.sh
+               fi
 
 
       - name: Start ragflow:nightly for Elasticsearch
@@ -1262,7 +1137,7 @@ jobs:
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Run sdk tests against Elasticsearch
-        if: env.API_PROXY_SCHEME == 'python'
+        if: env.HAS_PYTHON == 'true'
         run: |
           export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PROXY=""; export HTTPS_PROXY=""; export NO_PROXY=""
           svc_ready=0
@@ -1283,7 +1158,7 @@ jobs:
           source .venv/bin/activate && set -o pipefail; pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} --junitxml=pytest-es-sdk.xml --cov=sdk/python/ragflow_sdk --cov-branch --cov-report=xml:coverage-es-sdk.xml --durations=100 test/testcases/test_sdk_api 2>&1 | tee es_sdk_test.log
 
       - name: Run New RESTFUL api tests against Elasticsearch
-        if: env.API_PROXY_SCHEME != 'web'
+        if: env.HAS_PYTHON == 'true'
         run: |
           export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PROXY=""; export HTTPS_PROXY=""; export NO_PROXY=""
           svc_ready=0
@@ -1303,7 +1178,7 @@ jobs:
           source .venv/bin/activate && set -o pipefail; pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} --durations=100 test/testcases/restful_api 2>&1 | tee es_restful_api_test.log
 
       - name: RAGFlow CLI retrieval test Elasticsearch
-        if: env.API_PROXY_SCHEME == 'python'
+        if: env.HAS_PYTHON == 'true'
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
@@ -1414,7 +1289,7 @@ jobs:
           run_cli "${LOG_FILE}" $CLI --type user --host "$USER_HOST" --port "$USER_PORT" --username "$EMAIL" --password "$PASS" command "Benchmark 16 100 search 'what are these documents about' on datasets '$DATASET'"
 
       - name: Stop ragflow to save coverage Elasticsearch
-        if: ${{ !cancelled() && env.API_PROXY_SCHEME == 'python' }}
+        if: ${{ !cancelled() && env.HAS_PYTHON == 'true' }}
         run: |
           # Send SIGINT to ragflow_server.py to trigger coverage save
           PID=$(sudo docker exec ${RAGFLOW_CONTAINER} ps aux | grep "ragflow_server.py" | grep -v grep | awk '{print $2}' | head -n 1)
@@ -1429,7 +1304,7 @@ jobs:
           sudo docker compose -f docker/docker-compose.yml -p ${COMPOSE_PROJECT_NAME} stop
 
       - name: Generate server coverage report Elasticsearch
-        if: ${{ !cancelled() && env.API_PROXY_SCHEME == 'python' }}
+        if: ${{ !cancelled() && env.HAS_PYTHON == 'true' }}
         run: |
           # .coverage file should be in docker/ragflow-logs/.coverage
           if [ -f docker/ragflow-logs/.coverage ]; then
@@ -1457,7 +1332,7 @@ jobs:
         run: |
           set -uo pipefail
           RUNNER_WORKSPACE_PREFIX="${RUNNER_WORKSPACE_PREFIX:-${HOME}}"
-          ARTIFACTS_DIR="${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}/${API_PROXY_SCHEME}"
+          ARTIFACTS_DIR="${RUNNER_WORKSPACE_PREFIX}/artifacts/${GITHUB_REPOSITORY}/${GITHUB_RUN_ID}/${DOC_ENGINE}"
           LOG_DEST="${ARTIFACTS_DIR}/ragflow-logs-es"
           mkdir -p "${ARTIFACTS_DIR}"
           if [ -d docker/ragflow-logs ]; then

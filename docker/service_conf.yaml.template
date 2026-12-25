@@ -103,23 +103,6 @@ redis:
   username: '${REDIS_USERNAME:-}'
   password: '${REDIS_PASSWORD:-infini_rag_flow}'
   host: '${REDIS_HOST:-redis}:6379'
-# Kvrocks is the RocksDB-backed, Redis-protocol store used ONLY by the Go
-# services. It has no in-memory maxmemory cap, so it does not OOM the way
-# Valkey/Redis does. The Go services read this section; the Python services
-kvrocks:
-  db: 1
-  username: '${KVROCKS_USERNAME:-}'
-  password: '${REDIS_PASSWORD:-infini_rag_flow}'
-  host: '${KVROCKS_HOST:-kvrocks}:${KVROCKS_PORT:-6379}'
-nats:
-  host: ${NATS_HOST:-0.0.0.0}
-  port: ${NATS_PORT:-4222}
-clickhouse:
-  host: '${CLICKHOUSE_HOST:-clickhouse}'
-  port: ${CLICKHOUSE_TCP_PORT:-9000}
-  user: '${CLICKHOUSE_USER:-ragflow}'
-  password: '${CLICKHOUSE_PASSWORD:-infini_rag_flow}'
-  database: '${CLICKHOUSE_DATABASE:-ragflow}'
 otel:
   host: ${OTEL_HOST:-0.0.0.0}
   port: ${OTEL_PORT:-4318}
@@ -127,12 +110,6 @@ otel:
   sample_ratio: 1.0
   stdout: false
   enable: false
-ingestor:
-  mq_type: 'nats'
-  max_concurrent_workers: 2
-  compiler_pool_size: 0
-file_syncer:
-  max_concurrent_syncs: 5
 user_default_llm:
   default_models:
     embedding_model:

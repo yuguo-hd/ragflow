@@ -196,28 +196,11 @@ export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu/"
 PY=python3
 
 # -----------------------------------------------------------------------------
-# Select Nginx Configuration based on API_PROXY_SCHEME
-# -----------------------------------------------------------------------------
 NGINX_CONF_DIR="/etc/nginx/conf.d"
-if [ -n "$API_PROXY_SCHEME" ]; then
-    if [[ "${API_PROXY_SCHEME}" == "hybrid" ]]; then
-        cp -f "$NGINX_CONF_DIR/ragflow.conf.hybrid" "$NGINX_CONF_DIR/ragflow.conf"
-        echo "Applied nginx config: ragflow.conf.hybrid"
-    elif [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        cp -f "$NGINX_CONF_DIR/ragflow.conf.golang" "$NGINX_CONF_DIR/ragflow.conf"
-        echo "Applied nginx config: ragflow.conf.golang (default)"
-    else
-        cp -f "$NGINX_CONF_DIR/ragflow.conf.python" "$NGINX_CONF_DIR/ragflow.conf"
-        echo "Applied nginx config: ragflow.conf.python"
-    fi
-else
-    # Default to python backend
-    cp -f "$NGINX_CONF_DIR/ragflow.conf.python" "$NGINX_CONF_DIR/ragflow.conf"
-    echo "Default: applied nginx config: ragflow.conf.python"
-fi
+cp -f "$NGINX_CONF_DIR/ragflow.conf.python" "$NGINX_CONF_DIR/ragflow.conf"
 
 # -----------------------------------------------------------------------------
-# Function(s)
+# Functions
 # -----------------------------------------------------------------------------
 
 function task_exe() {
@@ -259,9 +242,6 @@ function ensure_db_init() {
     echo "Database tables initialized."
 }
 
-# Run the model provider table migrations. The Go backend owns those tables when
-# it serves the API, so it runs its own --migrate action instead of the Python
-# script.
 function run_model_provider_migrations() {
     DB_TYPE_NORMALIZED="${DB_TYPE:-mysql}"
     DB_TYPE_NORMALIZED="${DB_TYPE_NORMALIZED,,}"
@@ -272,15 +252,7 @@ function run_model_provider_migrations() {
         return 0
     fi
 
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        echo "Running model provider table migrations (go)..."
-        bin/ragflow_server --migrate
-    else
-        # run_migrations.sh selects mysql_migration.py or postgres_migration.py
-        # from DB_TYPE so postgres upgrades get model_type merge and tenant_*_id
-        # backfill (#18755 / #18756).
-        tools/scripts/run_migrations.sh
-    fi
+    tools/scripts/run_migrations.sh
 }
 
 # -----------------------------------------------------------------------------
@@ -302,100 +274,42 @@ run_with_restart() {
   done
 }
 
-# Initialize the database schema before any of the services below start.
-# This used to run inside the web server block only, so hosts that ran e.g.
-# just the admin server, data sync, MCP server, or task executors never
-# initialized the schema.
-#
-# Under the go scheme the Go backend owns the schema: its --migrate action and
-# dao.InitDB create and converge the tables. Skip the Python initialization so a
-# single side owns the schema.
-if [[ "${API_PROXY_SCHEME}" != "go" ]]; then
-    ensure_db_init
-fi
+ensure_db_init
 
 if [[ "${INIT_MODEL_PROVIDER_TABLES}" -eq 1 ]]; then
     run_model_provider_migrations
 fi
 
 if [[ "${ENABLE_ADMIN_SERVER}" -eq 1 ]]; then
-
-    if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "python" ]]; then
-        echo "Attempt to start Admin python server..."
-        run_with_restart "Admin python server" "$PY" admin/server/admin_server.py &
-    fi
-
-    if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        echo "Starting Admin go server..."
-        run_with_restart "Admin go server" bin/ragflow_server --admin &
-    fi
+    run_with_restart "Admin server" "$PY" admin/server/admin_server.py &
 fi
 
 if [[ "${ENABLE_WEBSERVER}" -eq 1 ]]; then
     ensure_docling
-
     echo "Starting nginx..."
     /usr/sbin/nginx -c /etc/nginx/nginx.conf
-
-    if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "python" ]]; then
-        echo "Attempt to start RAGFlow python server..."
-        run_with_restart "RAGFlow python server" "$PY" api/ragflow_server.py ${INIT_SUPERUSER_ARGS} &
-    fi
-
-    if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        echo "Starting RAGFlow go server..."
-        run_with_restart "RAGFlow go server" bin/ragflow_server --api &
-    fi
+    run_with_restart "RAGFlow server" "$PY" api/ragflow_server.py ${INIT_SUPERUSER_ARGS} &
 fi
 
 if [[ "${ENABLE_DATASYNC}" -eq 1 ]]; then
-    if [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-        echo "Starting data sync (go)..."
-        run_with_restart "RAGFlow go server" bin/ragflow_server --syncer &
-    else
-        echo "Starting data sync..."
-        run_with_restart "Data sync" "$PY" rag/svr/sync_data_source.py &
-    fi
+    run_with_restart "Data sync" "$PY" rag/svr/sync_data_source.py &
 fi
 
-# The Go backend serves MCP in-process from --api (POST /mcp on the main API
-# port) and exposes the same ragflow_retrieval, ragflow_list_datasets and
-# ragflow_list_chats tools. The standalone Python MCP server would only
-# duplicate it, so the go scheme relies on the built-in endpoint instead.
-if [[ "${ENABLE_MCP_SERVER}" -eq 1 ]] && [[ "${API_PROXY_SCHEME}" != "go" ]]; then
+if [[ "${ENABLE_MCP_SERVER}" -eq 1 ]]; then
     start_mcp_server
 fi
 
-
 if [[ "${ENABLE_TASKEXECUTOR}" -eq 1 ]]; then
     if [[ "${CONSUMER_NO_END}" -gt "${CONSUMER_NO_BEG}" ]]; then
-        if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "python" ]]; then
-            echo "Starting python task executors on host '${HOST_ID}' for IDs in [${CONSUMER_NO_BEG}, ${CONSUMER_NO_END})..."
-            for (( i=CONSUMER_NO_BEG; i<CONSUMER_NO_END; i++ ))
-            do
-              task_exe "${i}" "${HOST_ID}" &
-            done
-        fi
-
-        if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-            echo "Starting ingestor..."
-            run_with_restart "ingestor" bin/ragflow_server --ingestor &
-        fi
+        echo "Starting task executors on host '${HOST_ID}' for IDs in [${CONSUMER_NO_BEG}, ${CONSUMER_NO_END})..."
+        for (( i=CONSUMER_NO_BEG; i<CONSUMER_NO_END; i++ )); do
+            task_exe "${i}" "${HOST_ID}" &
+        done
     else
-        # Otherwise, start a fixed number of workers
         echo "Starting ${WORKERS} task executor(s) on host '${HOST_ID}'..."
-        for (( i=0; i<WORKERS; i++ ))
-        do
-            if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "python" ]]; then
-                echo "Starting python task executor..."
-                task_exe "${i}" "${HOST_ID}" &
-                sleep 1;
-            fi
-
-            if [[ "${API_PROXY_SCHEME}" == "hybrid" ]] || [[ "${API_PROXY_SCHEME}" == "go" ]]; then
-                echo "Starting ingestor..."
-                run_with_restart "ingestor" bin/ragflow_server --ingestor &
-          fi
+        for (( i=0; i<WORKERS; i++ )); do
+            task_exe "${i}" "${HOST_ID}" &
+            sleep 1
         done
     fi
 fi

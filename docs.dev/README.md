@@ -8,6 +8,7 @@
 | [构建与部署](ragflow.build.md) | 镜像构建、运行方式与升级入口 |
 | [本地源码调试](ragflow.dev.md) | 宿主机 Python 后端、运行资源和 Vite 前端 |
 | [服务与依赖](ragflow.deps.md) | 默认 Compose 服务、镜像与端口 |
+| [下载依赖与模型](ragflow.ragflow_deps.md) | `ragflow_deps/` 中的软件、模型和分词器文件 |
 | [架构与代码分析](ragflow.analysis.md) | 后端、入库、检索与 Agent |
 | [模型设置](ragflow.model-setting.md) | 模型供应商实例、类型和默认模型 |
 | [问答 API 与流式输出](ragflow.api.md) | 认证、会话、SSE 和接口兼容 |
