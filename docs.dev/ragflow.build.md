@@ -94,7 +94,7 @@ NLTK 下载失败时，脚本仍可能返回成功。先检查四个分词器文
 
 ## 5. 构建依赖镜像
 
-[依赖 Dockerfile](../ragflow_deps/Dockerfile) 会复制第 3 步下载的文件。注意命令末尾的构建目录是 `ragflow_deps`。
+[依赖 Dockerfile](../ragflow_deps/Dockerfile) 会复制第 3 步下载的文件。命令末尾的 `ragflow_deps` 是构建上下文，因此 `COPY nltk_data /nltk_data` 读取的是源码中的 `ragflow_deps/nltk_data/`。该目录也可用于[本地 Python 后端](ragflow.dev.md#准备-python-环境和运行资源)。
 
 ```bash
 docker build --platform linux/amd64 \
