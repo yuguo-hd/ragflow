@@ -14,6 +14,7 @@
 #  limitations under the License.
 #
 
+import base64
 import logging
 import os
 import re
@@ -70,6 +71,8 @@ from rag.nlp import (
     tokenize_table,
 )
 from rag.utils.file_utils import extract_embed_file, extract_html, extract_links_from_docx, extract_links_from_pdf
+
+logger = logging.getLogger(__name__)
 
 
 def _is_short_header(text, max_tokens=50):
@@ -1001,7 +1004,7 @@ class Markdown(MarkdownParser):
 
     def load_images_from_urls(self, urls, cache=None):
         from pathlib import Path
-        from urllib.parse import urljoin
+        from urllib.parse import unquote_to_bytes, urljoin
 
         import requests
 
@@ -1015,8 +1018,17 @@ class Markdown(MarkdownParser):
                     images.append(cache[url])
                 continue
             img_obj = None
+            is_data_uri = url[:5].lower() == "data:"
             try:
-                if url.startswith(("http://", "https://")):
+                if is_data_uri:
+                    header, separator, payload = url.partition(",")
+                    header = header.lower()
+                    if not separator or not header.startswith("data:image/") or not header.endswith(";base64"):
+                        raise ValueError("Expected a Base64 image data URI")
+                    image_bytes = base64.b64decode(unquote_to_bytes(payload), validate=True)
+                    with Image.open(BytesIO(image_bytes)) as image:
+                        img_obj = image.convert("RGB")
+                elif url.startswith(("http://", "https://")):
                     # SSRF guard: image references come from the (untrusted) uploaded
                     # document, so validate and DNS-pin every hop before connecting.
                     # Otherwise a markdown image like ![x](http://169.254.169.254/...)
@@ -1058,7 +1070,10 @@ class Markdown(MarkdownParser):
                     else:
                         logging.warning(f"Local image file not found: {url}")
             except Exception as e:
-                logging.error(f"Failed to download/open image from {url}: {e}")
+                if is_data_uri:
+                    logger.warning("Failed to load inline Markdown image (%s)", type(e).__name__)
+                else:
+                    logging.error(f"Failed to download/open image from {url}: {e}")
             cache[url] = img_obj
             if img_obj:
                 images.append(img_obj)

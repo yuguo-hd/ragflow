@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import io
 import sys
+from base64 import b64encode
 from importlib import import_module, reload
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 from PIL import Image
@@ -44,6 +46,7 @@ def naive_module():
         "deepdoc.vision.ocr",
         "deepdoc.parser.figure_parser",
         "deepdoc.parser.docling_parser",
+        "deepdoc.parser.pdf_parser",
         "deepdoc.parser.tcadp_parser",
         "rag.app.picture",
     ]
@@ -104,6 +107,37 @@ def test_parses_empty_binary_without_opening_filename(parser):
     assert sections == []
     assert tables == []
     assert section_images == []
+
+
+@pytest.mark.p1
+@pytest.mark.parametrize("markup", ["![diagram]({})", '<img alt="diagram" src="{}">'])
+def test_parses_inline_webp_image(parser, markup):
+    with io.BytesIO() as image_bytes:
+        Image.new("RGB", (3, 2), (12, 34, 56)).save(image_bytes, format="WEBP", lossless=True)
+        encoded = quote(b64encode(image_bytes.getvalue()), safe="")
+    document = f"# Diagram\n\n{markup.format(f'data:image/webp;base64,{encoded}')}\n"
+
+    with patch("requests.get") as get:
+        _, _, section_images = parser("diagram.md", binary=document.encode(), return_section_images=True)
+
+    get.assert_not_called()
+    images = [image for image in section_images if image is not None]
+    assert len(images) == 1
+    assert images[0].size == (3, 2)
+    assert images[0].getpixel((0, 0)) == (12, 34, 56)
+
+
+@pytest.mark.p1
+def test_skips_malformed_inline_image_without_logging_payload(parser, caplog):
+    url = "data:image/webp;base64,invalid-payload!"
+    document = f"![diagram]({url})\n\nText after the image.\n"
+
+    sections, _, section_images = parser("diagram.md", binary=document.encode(), return_section_images=True)
+
+    assert any("Text after the image." in text for text, _ in sections)
+    assert all(image is None for image in section_images)
+    assert "Failed to load inline Markdown image" in caplog.text
+    assert url not in caplog.text
 
 
 @pytest.mark.p1
