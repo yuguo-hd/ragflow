@@ -1,6 +1,38 @@
 """Report synthesis prompts."""
 
+from langdetect import DetectorFactory, LangDetectException
+from langdetect.detector_factory import PROFILES_DIRECTORY
+
+_language_detector = DetectorFactory()
+_language_detector.load_profile(PROFILES_DIRECTORY)
+_language_detector.set_seed(0)
+
+
+def answer_language_instruction(question: str) -> str:
+    """Name the question's language when it can be inferred from the text."""
+    default = 'Use the language of the "Original question" for the entire answer.'
+    if sum(character.isalpha() for character in question) < 8:
+        return default
+
+    detector = _language_detector.create()
+    detector.append(question)
+    try:
+        detected = detector.get_probabilities()
+    except LangDetectException:
+        return default
+
+    if not detected or detected[0].prob < 0.7:
+        return default
+    language = detected[0].lang
+    return f"Write the entire answer in language code {language}."
+
+
 FINAL_ANSWER_SYSTEM = """You are a smart agent. Answer the user's question using ONLY the evidence provided below. Do not invent facts: if the evidence cannot support a claim, say so plainly instead of guessing.
+
+# Language
+The user's actual request is the "Original question" at the end. {language_instruction}
+Use that language for headings and any note about missing evidence. Translate the evidence
+into the answer language. Verbatim quotes may stay in their source language.
 
 # Commitment (CRITICAL)
 You MUST commit to the best-supported answer. The evidence does NOT need to prove it exhaustively.
@@ -50,9 +82,6 @@ answer still comes out wrong. Apply all five on every question.
 5. NO RESTATEMENT DRIFT: a number, date or entity in your answer that the evidence
    passages below do not support must be re-derived from them or dropped — do not repeat
    it just because the Research Summary said it.
-
-# Language
-Answer in the SAME language as the question. Translate retrieved evidence into that language as part of composing the answer; only verbatim quoted snippets may stay in their source language.
 
 # Fallback
 Only if the evidence is ENTIRELY unrelated to the question may you say you don't have enough

@@ -29,33 +29,28 @@ Compatibility:
     - Compatible with FACTORY[ParserType.RESUME.value] in task_executor.py
 """
 
-import json
-import re
-import random
-import datetime
-import unicodedata
 import concurrent.futures
+import datetime
+import json
+import random
+import re
+import unicodedata
 from io import BytesIO
 from typing import Optional
+
 import numpy as np
 
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER
-
-# tiktoken for long random string filtering (ref: SmartResume should_remove strategy)
-try:
-    import tiktoken
-
-    _tiktoken_encoding = tiktoken.encoding_for_model("gpt-3.5-turbo")
-except ImportError:
-    _tiktoken_encoding = None
+from common.token_utils import get_encoder
 
 # Long random string pattern: 40+ char alphanumeric mixed strings (hash, token, tracking ID, etc.)
 _LONG_RANDOM_PATTERN = re.compile(r"[a-zA-Z0-9\-~_]{40,}")
 
 import logging as logger
-from rag.nlp import rag_tokenizer
+
 from deepdoc.parser.utils import get_text
+from rag.nlp import rag_tokenizer
 
 # json_repair for fixing malformed JSON from LLM responses (ref: SmartResume fault-tolerance strategy)
 try:
@@ -276,13 +271,8 @@ def _should_remove_random_str(match: re.Match) -> bool:
     Returns:
         True means it should be removed
     """
-    if _tiktoken_encoding is None:
-        # When tiktoken is unavailable, use simple heuristic: case/digit alternation frequency
-        s = match.group(0)
-        changes = sum(1 for i in range(1, len(s)) if s[i].isdigit() != s[i - 1].isdigit() or (s[i].isalpha() and s[i - 1].isalpha() and s[i].isupper() != s[i - 1].isupper()))
-        return changes / len(s) > 0.3
-    encoded = _tiktoken_encoding.encode(match.group(0))
-    return len(encoded) > len(match.group(0)) * 0.5
+    text = match.group(0)
+    return len(get_encoder().encode(text)) > len(text) * 0.5
 
 
 def _clean_line_content(text: str) -> str:
@@ -518,9 +508,10 @@ def _extract_ocr_text(binary: bytes, meta_blocks: list[dict] | None = None) -> l
     if meta_blocks is None:
         meta_blocks = []
     try:
-        import pdfplumber
-        from deepdoc.vision.ocr import OCR
         import numpy as np
+        import pdfplumber
+
+        from deepdoc.vision.ocr import OCR
 
         ocr = OCR()
         blocks = []
@@ -2743,9 +2734,9 @@ def _text_shingles(text: str, n: int = 5) -> set[tuple[int, ...]]:
     Returns:
         Set of n-gram shingles (each shingle is a tuple of token ids)
     """
-    if not text or _tiktoken_encoding is None:
+    if not text:
         return set()
-    tokens = _tiktoken_encoding.encode(text)
+    tokens = get_encoder().encode(text)
     if len(tokens) < n:
         # Text too short: return the entire token sequence as a single shingle
         return {tuple(tokens)} if tokens else set()

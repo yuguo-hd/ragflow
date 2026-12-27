@@ -19,17 +19,19 @@ import time
 from functools import reduce
 from operator import or_
 from uuid import uuid4
+
+from peewee import fn
+
 from agent.canvas import Canvas
 from api.db import CanvasCategory, TenantPermission
-from api.db.db_models import DB, CanvasTemplate, CompilationTemplateGroup, User, UserCanvas, API4Conversation, UserCanvasVersion
+from api.db.db_models import DB, API4Conversation, CanvasTemplate, CompilationTemplateGroup, User, UserCanvas, UserCanvasVersion
 from api.db.services.api_service import API4ConversationService
 from api.db.services.common_service import CommonService
 from api.db.services.user_canvas_version import UserCanvasVersionService
-from common.misc_utils import get_uuid, thread_pool_exec
-from common.constants import StatusEnum
 from api.utils.api_utils import get_data_openai
-import tiktoken
-from peewee import fn
+from common.constants import StatusEnum
+from common.misc_utils import get_uuid, thread_pool_exec
+from common.token_utils import get_encoder
 
 
 class CanvasTemplateService(CommonService):
@@ -427,7 +429,7 @@ async def completion(tenant_id, agent_id, session_id=None, **kwargs):
 
 
 async def completion_openai(tenant_id, agent_id, question, session_id=None, stream=True, **kwargs):
-    tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
+    tiktoken_encoder = get_encoder()
     prompt_tokens = len(tiktoken_encoder.encode(str(question)))
     user_id = kwargs.get("user_id", "")
 

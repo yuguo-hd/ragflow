@@ -152,29 +152,6 @@ _RAG_CACHE_STOPWORDS = frozenset(
 )
 
 
-def _resolve_effective_question(question: str, original_user_question: str) -> str:
-    """Prefer the user's ORIGINAL, complete question over the outer model's
-    rewritten `question` argument, but only when the two are clearly the SAME
-    user turn (>=2 shared significant keywords). The outer smart agent's rewrite
-    frequently drops the FINAL target of a multi-hop question (Q317 lost the
-    purchaser's death date, Q305 lost the "shortest abbreviation" attribute) by
-    compressing to the first hop; using the lossy rewrite means the inner graph
-    answers a question whose answer-attribute was deleted, and no planner /
-    sufficiency fix can recover it. Keyword-overlap guards against a genuine
-    multi-turn re-ask for a DIFFERENT question, which must keep its own query.
-    """
-    if not question or not original_user_question:
-        return question or ""
-    _oq = (original_user_question or "").strip()
-    if not _oq:
-        return question
-    _qk = set(_question_keywords(question)[0])
-    _ok = set(_question_keywords(_oq)[0])
-    if _qk and _ok and len(_qk & _ok) >= 2:
-        return _oq
-    return question
-
-
 def _question_keywords(question: str) -> tuple[set[str], set[str]]:
     """(significant words, numeric tokens) of a question.
 
@@ -305,15 +282,7 @@ class RAGTools:
         self.top_n = top_n
         self.rerank_candidates_count = rerank_candidates_count
         self.top_k = top_k
-        # The user's ORIGINAL, complete question as received from the chat layer
-        # (before the outer smart agent may have rewritten/compressed it). The
-        # outer LLM's `rag(question=...)` argument is model-generated and
-        # frequently drops the FINAL target of a multi-hop question (Q317 lost
-        # the purchaser's death, Q305 lost the "shortest abbreviation" attribute)
-        # because it compresses the question to the first hop. When this original
-        # is available and this is the same user turn, the `rag` tool must use it
-        # instead of the model-rewritten argument, so the inner graph never
-        # answers a question whose answer-attribute was silently deleted.
+        # The answer model uses the original question to choose the output language.
         self.original_user_question = original_user_question
         # P0 instrumentation: count LLM calls / token usage per harness phase.
         # The wrapper proxies every ``async_chat*`` entry point (and ``clone``)
@@ -443,6 +412,7 @@ class RAGTools:
             "After the `rag` tool returns, do not call `rag` again for the same "
             "user question. Use the returned cited answer as the final answer "
             "unless the user explicitly asks a new question.\n"
+            "When answering directly, default to the language of the latest user message.\n"
             "CRITICAL — preserve the full multi-hop structure when phrasing the "
             "`rag` question. A question that compares two or more DISTINCT "
             'targets or needs an arithmetic result across them ("how much taller '
@@ -910,19 +880,7 @@ class RAGTools:
                             _LOG.info("[Agentic RAG] Cache hit — reused prior answer for near-identical question %r (%d shared words); skipped research.", question, shared)
                             return cached_answer
 
-            # Prefer the user's ORIGINAL, complete question over the outer model's
-            # rewritten `question` argument (same-turn only). See
-            # `_resolve_effective_question` for the rationale — the outer rewrite
-            # drops the FINAL target of multi-hop questions (Q317 purchaser death,
-            # Q305 "shortest abbreviation").
-            effective_q = _resolve_effective_question(question or "", self.original_user_question)
-            if effective_q and effective_q != question:
-                _LOG.info(
-                    "[Agentic RAG] Using original user question over outer rewrite (original=%r → rewrite=%r)",
-                    self.original_user_question[:80],
-                    (question or "")[:80],
-                )
-            messages = [{"role": "user", "content": effective_q}] if effective_q else []
+            messages = [{"role": "user", "content": question}] if question else []
             if self.text_attachments_content and messages:
                 messages[-1]["content"] += self.text_attachments_content
 

@@ -60,6 +60,9 @@ USER root
 
 WORKDIR /ragflow
 
+COPY --from=infiniflow/ragflow_deps:latest /cl100k_base.tiktoken ./ragflow_deps/cl100k_base.tiktoken
+RUN rm -f /ragflow/9b5ad71b2ce5302211f9c61530b329a4922fc6a4
+
 # Copy Python environment and packages
 ENV VIRTUAL_ENV=/ragflow/.venv
 COPY --from=builder ${VIRTUAL_ENV} ${VIRTUAL_ENV}

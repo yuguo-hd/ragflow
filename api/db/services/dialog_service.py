@@ -2124,6 +2124,7 @@ async def rag_agent(dialog, messages, stream=True, **kwargs):
         do_refer=False,
         thinking_mode=thinking_mode,
         text_attachments_content=text_attachments_content,
+        original_user_question=_normalize_text_from_content(messages[-1]["content"]).strip(),
         system_prompt=_render_reasoning_system_prompt(dialog, prompt_config, kwargs),
         similarity_threshold=dialog.similarity_threshold,
         vector_similarity_weight=dialog.vector_similarity_weight,

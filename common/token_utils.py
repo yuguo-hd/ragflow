@@ -14,51 +14,55 @@
 #  limitations under the License.
 #
 
+import base64
 import contextvars
 import hashlib
 import logging
-import os
-import shutil
 import threading
+from pathlib import Path
+
 import tiktoken
 
 from common.file_utils import get_project_base_directory
 
-
-def _ensure_tiktoken_cache() -> str:
-    cache_dir = get_project_base_directory()
-    os.environ["TIKTOKEN_CACHE_DIR"] = cache_dir
-
-    bundled_encoding_path = get_project_base_directory("ragflow_deps", "cl100k_base.tiktoken")
-    encoding_url = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
-    cached_encoding_path = os.path.join(cache_dir, hashlib.sha1(encoding_url.encode()).hexdigest())
-
-    if os.path.exists(bundled_encoding_path) and not os.path.exists(cached_encoding_path):
-        shutil.copyfile(bundled_encoding_path, cached_encoding_path)
-
-    return cache_dir
+_encoder: tiktoken.Encoding | None = None
+_encoder_lock = threading.Lock()
 
 
-tiktoken_cache_dir = _ensure_tiktoken_cache()
-os.environ["TIKTOKEN_CACHE_DIR"] = tiktoken_cache_dir
+def _load_encoder() -> tiktoken.Encoding:
+    path = Path(get_project_base_directory("ragflow_deps", "cl100k_base.tiktoken"))
+    vocabulary = path.read_bytes()
+    if hashlib.sha256(vocabulary).hexdigest() != "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7":
+        raise ValueError(f"Invalid cl100k_base tokenizer vocabulary at {path}")
 
-# Built on first use, not at import. `tiktoken.get_encoding` reads the BPE table from
-# TIKTOKEN_CACHE_DIR and downloads it from openaipublic.blob.core.windows.net when that
-# cache is cold, so building it here made importing this module a network operation.
-# Nothing in `rag.nlp` wants the encoder itself; it imports `num_tokens_from_string`.
-# The build ran regardless, so an unreachable blob host failed any import that reached
-# this file, including unit tests that never tokenize anything.
-# tiktoken caches each built encoding in `tiktoken.registry.ENCODINGS`, so this
-# module keeps no cache of its own.
+    mergeable_ranks = {}
+    for line in vocabulary.splitlines():
+        token, rank = line.split()
+        mergeable_ranks[base64.b64decode(token)] = int(rank)
+
+    # Use the cl100k_base pattern and special token IDs from tiktoken_ext.openai_public.
+    return tiktoken.Encoding(
+        name="cl100k_base",
+        pat_str=r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s",
+        mergeable_ranks=mergeable_ranks,
+        special_tokens={
+            "<|endoftext|>": 100257,
+            "<|fim_prefix|>": 100258,
+            "<|fim_middle|>": 100259,
+            "<|fim_suffix|>": 100260,
+            "<|endofprompt|>": 100276,
+        },
+    )
 
 
-def get_encoder():
-    """Return the cl100k_base encoder, building it on first use.
-
-    Failures propagate: a missing BPE table is a real problem and callers must not
-    silently treat it as an empty tokenization.
-    """
-    return tiktoken.get_encoding("cl100k_base")
+def get_encoder() -> tiktoken.Encoding:
+    """Load and share the bundled cl100k_base encoder on first use."""
+    global _encoder
+    if _encoder is None:
+        with _encoder_lock:
+            if _encoder is None:
+                _encoder = _load_encoder()
+    return _encoder
 
 
 # Per-run token usage sink. An agent run (Canvas.run) installs a mutable dict here

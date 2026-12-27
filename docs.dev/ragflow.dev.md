@@ -88,17 +88,24 @@ curl -fL --retry 3 \
   -o ragflow_deps/cl100k_base.tiktoken
 ```
 
-[后端启动脚本](../docker/launch_backend_service.sh) 会将 `NLTK_DATA` 指向源码根目录下的 `ragflow_deps/nltk_data/`。如果已通过[资源下载脚本](../ragflow_deps/download_deps.py)备齐 `omw-1.4`、`wordnet`、`punkt` 和 `punkt_tab`，可直接复用。仅在数据缺失时执行以下命令。
+[后端启动脚本](../docker/launch_backend_service.sh) 会将 `NLTK_DATA` 指向源码根目录下的 `ragflow_deps/nltk_data/`。如果已通过[资源下载脚本](../ragflow_deps/download_deps.py)备齐 `omw-1.4`、`wordnet`、`punkt` 和 `punkt_tab`，可直接复用。数据缺失时，在源码根目录运行以下命令，从 NLTK 官方仓库下载并解压数据包。
 
 ```bash
-mkdir -p ragflow_deps/nltk_data
-uv run --no-sync python -m nltk.downloader -d "$PWD/ragflow_deps/nltk_data" \
-  omw-1.4 wordnet punkt punkt_tab
+(
+  set -e
+  nltk_dir=ragflow_deps/nltk_data
+  nltk_url=https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages
+  for package in corpora/wordnet corpora/omw-1.4 tokenizers/punkt tokenizers/punkt_tab; do
+    mkdir -p "$nltk_dir/${package%/*}"
+    curl -fL --retry 3 "$nltk_url/$package.zip" -o "$nltk_dir/$package.zip"
+    unzip -oq "$nltk_dir/$package.zip" -d "$nltk_dir/${package%/*}"
+  done
+)
 ```
 
-如有旧的根目录 `./nltk_data/`，确认四个数据包已在 `ragflow_deps/nltk_data/` 中后即可清理旧目录。如果下载失败，可按[构建文档](ragflow.build.md#依赖镜像找不到-nltk_data)手动补齐。
+如有旧的根目录 `./nltk_data/`，确认四个数据包已在 `ragflow_deps/nltk_data/` 中后即可清理旧目录。
 
-- [分词模块](../common/token_utils.py) 在导入时检查项目根目录的缓存，缺失时复制预下载的文件。首次使用时才构建 `cl100k_base` 编码器。
+- [分词模块](../common/token_utils.py) 首次使用时直接读取 `ragflow_deps/cl100k_base.tiktoken` 并构建 `cl100k_base` 编码器，后续调用复用内存中的编码器。
 - 调试 PDF、OCR、版面分析或表格识别时，[PDF 解析器](../deepdoc/parser/pdf_parser.py)和 [OCR 模块](../deepdoc/vision/ocr.py)会从 `rag/res/deepdoc/` 加载模型，缺少时尝试从 Hugging Face 下载。若已运行过 `ragflow_deps/download_deps.py`，可将 `ragflow_deps/huggingface.co/InfiniFlow/` 下 `deepdoc/` 和 `text_concat_xgb_v1.0/` 两个目录的内容合并到 `rag/res/deepdoc/`。
 
 ## 启动后端

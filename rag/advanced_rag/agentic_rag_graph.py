@@ -60,6 +60,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from common.token_utils import num_tokens_from_string
 from rag.advanced_rag.harness.config import NAIVE, resolve_mode
 from rag.advanced_rag.harness.stats import in_phase
 from rag.prompts.generator import form_message, kb_prompt, message_fit_in
@@ -1134,7 +1135,10 @@ async def _compose_answer_from_evidence(state: AgenticState, tools, token_queue:
     evidence_blocks = kb_prompt(evidence_kbinfos, min(tools.chat_mdl.max_length, _EVIDENCE_BUDGET_TOKENS))
     evidence = "\n".join(evidence_blocks) if isinstance(evidence_blocks, list) else str(evidence_blocks)
 
-    parts = [f"Question:\n{question}\n"]
+    original_question = getattr(tools, "original_user_question", "") or question
+    parts = []
+    if question != original_question:
+        parts.append(f"Question rewritten for retrieval:\n{question}\n")
 
     # Static answer-target guardrail (no extra LLM call). Keeps the essential
     # instruction: satisfy the top-level request, treat bridge entities as clues.
@@ -1166,40 +1170,26 @@ async def _compose_answer_from_evidence(state: AgenticState, tools, token_queue:
 
         parts.append(f"{PARTIAL_ANSWER_PREAMBLE}\n")
 
-    from rag.advanced_rag.harness.prompts.report_prompt import FINAL_ANSWER_SYSTEM
+    from rag.advanced_rag.harness.prompts.report_prompt import FINAL_ANSWER_SYSTEM, answer_language_instruction
     from rag.prompts.generator import citation_prompt as cp
 
     rules = cp(tools.user_defined_prompts).strip()
-    system = FINAL_ANSWER_SYSTEM.format(cite_rules=rules)
-    # Honor the dialog-level system prompt (UI-configured) the same way the
-    # reasoning-disabled path does — merge from upstream/main.
-    #
-    # The configured prompt is appended AFTER the agentic contract so that
-    # presentational instructions actually take effect: FINAL_ANSWER_SYSTEM ends
-    # with a "# Language" rule ("answer in the same language as the question"),
-    # and when the configured prompt was prepended instead, that rule won on
-    # later-write-priority and silently overrode "answer in English", "be
-    # concise" and similar settings. Behaviour then differed from the
-    # reasoning-disabled path, where the same prompt is the only system prompt.
-    #
-    # Appending alone would let a configured prompt break the contract, so the
-    # closing clause re-states precedence. Note the split: LANGUAGE IS DELIBERATELY
-    # LEFT OVERRIDABLE — "answer in the same language as the question" is exactly
-    # the rule a user setting "answer in English" means to replace, so it must not
-    # be listed as protected. What stays protected is the evidence contract:
-    # citing sources, answering the exact attribute asked for, and never
-    # substituting prior knowledge for missing evidence.
+    language_instruction = answer_language_instruction(original_question)
+    system = FINAL_ANSWER_SYSTEM.format(cite_rules=rules, language_instruction=language_instruction)
+    # Explicit assistant settings can override presentation defaults such as language.
     if getattr(tools, "system_prompt", "").strip():
         system = (
             f"{system}\n\n"
             "# Assistant configuration (set by the user)\n"
             f"{tools.system_prompt.strip()}\n\n"
-            "Follow the configuration above for language, tone, style, format and "
-            "any other presentational instruction, including where it overrides "
-            "the language rule above. Where it conflicts with the citation rules, "
+            "Follow the configuration above for tone, style and format. "
+            "Override the default answer language only if the configuration explicitly requests "
+            "a language for the answer as a whole. The language of the configuration itself "
+            "and any fixed phrases apply only to that text. Where it conflicts with the citation rules, "
             "attribute fidelity, or the requirement to answer only from the "
             "provided evidence, those three take precedence."
         )
+    system += f"\n\nDefault answer language: {language_instruction}"
 
     # DESIGN NOTE: dataset names are mutable runtime data — exposed here in
     # the untrusted evidence block (user directive), never via the system
@@ -1216,7 +1206,14 @@ async def _compose_answer_from_evidence(state: AgenticState, tools, token_queue:
         (pre_summary or "")[:3000],
     )
 
-    _, msg = message_fit_in(form_message(system, user_content), min(tools.chat_mdl.max_length, _EVIDENCE_BUDGET_TOKENS))
+    budget = min(tools.chat_mdl.max_length, _EVIDENCE_BUDGET_TOKENS)
+    question_suffix = f"\n\nOriginal question:\n{original_question}"
+    context_budget = budget - num_tokens_from_string(question_suffix)
+    if context_budget > 0:
+        _, msg = message_fit_in(form_message(system, user_content), context_budget)
+        msg[-1]["content"] += question_suffix
+    else:
+        _, msg = message_fit_in(form_message(system, question_suffix.lstrip()), budget)
     try:
         async for tok in tools.chat_mdl.async_chat_streamly_delta(msg[0]["content"], msg[1:], answer_conf):
             token_queue.put_nowait(tok)

@@ -17,10 +17,14 @@ class FakeChatModel:
     def __init__(self):
         """Initialize the answer-generation call counter."""
         self.calls = 0
+        self.system = ""
+        self.messages = []
 
     async def async_chat_streamly_delta(self, system, messages, config):
         """Stream a fixed evidence-based answer while recording the call."""
         self.calls += 1
+        self.system = system
+        self.messages = messages
         yield "Answer from the retrieved evidence."
 
 
@@ -37,6 +41,7 @@ def composition_dependencies(monkeypatch):
     monkeypatch.setitem(sys.modules, budget.__name__, budget)
     monkeypatch.setitem(sys.modules, search.__name__, search)
     monkeypatch.setattr(agentic_rag_graph, "kb_prompt", lambda evidence, budget: ["Supporting passage."])
+    monkeypatch.setattr(agentic_rag_graph, "num_tokens_from_string", len)
     monkeypatch.setattr(agentic_rag_graph, "message_fit_in", lambda messages, budget: (0, messages))
 
 
@@ -83,3 +88,33 @@ async def test_compose_answer_after_graph_initialization(mode, has_evidence, abs
     assert model.calls == expected_calls
     assert token_queue.get_nowait() == ("Answer from the retrieved evidence." if expected_calls else empty_response)
     assert token_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_high_answer_uses_original_question_language(composition_dependencies):
+    original = "安靠智能的董事会组成"
+    rewritten = "What is the composition of the board of directors of Anrui Intelligent (安靠智能)?"
+    model = FakeChatModel()
+    tools = SimpleNamespace(
+        thinking_mode="high",
+        original_user_question=original,
+        system_prompt='Use the dataset. If information is unavailable, say "The answer you are looking for is not found in the dataset!"',
+        formalize=AsyncMock(return_value=(rewritten, "board of directors")),
+        chat_mdl=model,
+        user_defined_prompts={},
+    )
+    token_queue = asyncio.Queue()
+    graph = agentic_rag_graph.build_agentic_graph(tools, token_queue, enable_sca=True, use_fanout=True)
+    retrieval_messages = [{"role": "user", "content": rewritten}]
+    state = await graph.ainvoke({"messages": retrieval_messages}, interrupt_after=["formalize_question"])
+    tools.formalize.assert_awaited_once_with(retrieval_messages)
+    assert state["question"] == rewritten
+    state["kbinfos"] = {"chunks": [{"chunk_id": "chunk-1", "content_with_weight": "Supporting passage."}]}
+
+    await agentic_rag_graph._compose_answer_from_evidence(state, tools, token_queue, {})
+
+    assert 'The user\'s actual request is the "Original question"' in model.system
+    assert model.system.endswith("Default answer language: Write the entire answer in language code zh-cn.")
+    content = model.messages[0]["content"]
+    assert content.startswith(f"Question rewritten for retrieval:\n{rewritten}\n")
+    assert content.endswith(f"Original question:\n{original}")
