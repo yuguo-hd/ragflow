@@ -36,6 +36,32 @@ function datasetFormValues(parserConfig: Record<string, unknown>) {
 }
 
 describe('dataset configuration form schema', () => {
+  it('preserves the configured oversize factors in the save payload', () => {
+    const values = formSchema.parse(
+      datasetFormValues({
+        ...apiCreatedNaiveParserConfig,
+        oversize_chunk_factor: 1.5,
+        oversize_overlap_ratio: 0,
+      }),
+    );
+
+    expect(values.parser_config).toMatchObject({
+      oversize_chunk_factor: 1.5,
+      oversize_overlap_ratio: 0,
+    });
+  });
+
+  it('rejects an overlap ratio that prevents sliding', () => {
+    const result = formSchema.safeParse(
+      datasetFormValues({
+        ...apiCreatedNaiveParserConfig,
+        oversize_overlap_ratio: 1,
+      }),
+    );
+
+    expect(result.success).toBe(false);
+  });
+
   it('accepts null table_column_* values returned by the API', () => {
     const result = formSchema.safeParse(
       datasetFormValues(apiCreatedNaiveParserConfig),

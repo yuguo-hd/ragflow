@@ -30,6 +30,8 @@ export const formSchema = z
       .object({
         layout_recognize: z.string(),
         chunk_token_num: z.number(),
+        oversize_chunk_factor: z.number().finite().min(1).optional(),
+        oversize_overlap_ratio: z.number().finite().min(0).lt(1).optional(),
         delimiter: z.string(),
         enable_children: z.boolean(),
         children_delimiter: z.string(),

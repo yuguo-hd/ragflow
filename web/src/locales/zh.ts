@@ -700,6 +700,12 @@ export default {
       permissions: '权限',
       embeddingModel: 'Embedding 模型',
       chunkTokenNumber: '推荐分块大小',
+      oversizeChunkFactor: '超长段落切分系数',
+      oversizeChunkFactorDescription:
+        '单段 token 数达到推荐分块大小乘以此系数时，启动窗口切分。',
+      oversizeOverlapRatio: '超长段落重叠系数',
+      oversizeOverlapRatioDescription:
+        '相邻窗口重叠的 token 数占推荐分块大小的比例。填 0 时窗口没有重叠。',
       chunkTokenNumberMessage: '块 Token 数是必填项',
       embeddingModelTip:
         '知识库采用的默认 Embedding 模型。一旦知识库内已经产生了文本块，更换 Embedding 模型时，系统将随机抽取若干 Chunk 进行兼容性校验，使用新 Embedding 模型重新编码并计算新旧向量的余弦相似度，样本平均相似度需 ≥ 0.9 方可切换。否则，必须删除知识库内的所有文本块后才能更改。',

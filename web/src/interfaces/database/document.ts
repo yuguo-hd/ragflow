@@ -44,6 +44,8 @@ export interface IParserConfig {
   layout_recognize?: string;
   pages?: any[];
   chunk_token_num?: number;
+  oversize_chunk_factor?: number;
+  oversize_overlap_ratio?: number;
   auto_keywords?: number;
   auto_questions?: number;
   task_page_size?: number;

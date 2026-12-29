@@ -58,6 +58,7 @@ import { ExcelToHtmlFormField } from '../excel-to-html-form-field';
 import { LayoutRecognizeFormField } from '../layout-recognize-form-field';
 import { MaxTokenNumberFormField } from '../max-token-number-from-field';
 import { MinerUOptionsFormField } from '../mineru-options-form-field';
+import { OversizeChunkFields } from '../oversize-chunk-fields';
 import { ParseTypeItem } from '../parse-type-form-field';
 import { ButtonLoading } from '../ui/button';
 import { Input } from '../ui/input';
@@ -121,6 +122,8 @@ export function ChunkMethodDialog({
         task_page_size: z.coerce.number().optional(),
         layout_recognize: z.string().optional(),
         chunk_token_num: z.coerce.number().optional(),
+        oversize_chunk_factor: z.number().finite().min(1).optional(),
+        oversize_overlap_ratio: z.number().finite().min(0).lt(1).optional(),
         delimiter: z.string().optional(),
         enable_children: z.boolean().optional(),
         children_delimiter: z.string().optional(),
@@ -378,6 +381,9 @@ export function ChunkMethodDialog({
                             : 2048
                         }
                       />
+                      {selectedTag === DocumentParserType.Naive && (
+                        <OversizeChunkFields />
+                      )}
                       <DelimiterFormField />
                       <ChildrenDelimiterForm />
                     </>

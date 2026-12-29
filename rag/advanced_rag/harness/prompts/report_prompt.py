@@ -1,7 +1,11 @@
 """Report synthesis prompts."""
 
+import regex
 from langdetect import DetectorFactory, LangDetectException
 from langdetect.detector_factory import PROFILES_DIRECTORY
+
+_HAN_ONLY = regex.compile(r"\p{Script=Han}+")
+_HANGUL = regex.compile(r"\p{Script=Hangul}")
 
 _language_detector = DetectorFactory()
 _language_detector.load_profile(PROFILES_DIRECTORY)
@@ -11,7 +15,8 @@ _language_detector.set_seed(0)
 def answer_language_instruction(question: str) -> str:
     """Name the question's language when it can be inferred from the text."""
     default = 'Use the language of the "Original question" for the entire answer.'
-    if sum(character.isalpha() for character in question) < 8:
+    letters = "".join(character for character in question if character.isalpha())
+    if len(letters) < 8:
         return default
 
     detector = _language_detector.create()
@@ -24,6 +29,11 @@ def answer_language_instruction(question: str) -> str:
     if not detected or detected[0].prob < 0.7:
         return default
     language = detected[0].lang
+    if language == "ko" and not _HANGUL.search(letters):
+        # The Korean profile can rank Han-only Chinese questions above Chinese.
+        if _HAN_ONLY.fullmatch(letters):
+            return "Write the entire answer in Chinese, following the script of the original question."
+        return default
     return f"Write the entire answer in language code {language}."
 
 

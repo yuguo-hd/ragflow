@@ -30,7 +30,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, get_format_time
-from common.constants import StatusEnum, TaskStatus, MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER
+from common.constants import DEFAULT_OVERSIZE_CHUNK_FACTOR, DEFAULT_OVERSIZE_OVERLAP_RATIO, MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, ParserType, StatusEnum, TaskStatus
 from common.parser_config_utils import normalize_layout_recognizer
 from common.doc_store.doc_store_base import OrderByExpr
 from common.llm_request_context import normalize_llm_user_id
@@ -563,6 +563,12 @@ def queue_tasks(doc: dict, bucket: str, name: str, priority: int, user_id: str |
     suffix = "common" if doc["parser_id"] != "resume" else "resume"
 
     chunking_config = DocumentService.get_chunking_config(doc["id"])
+    if doc["parser_id"].lower() == ParserType.NAIVE.value:
+        chunking_config["parser_config"] = {
+            "oversize_chunk_factor": DEFAULT_OVERSIZE_CHUNK_FACTOR,
+            "oversize_overlap_ratio": DEFAULT_OVERSIZE_OVERLAP_RATIO,
+            **(chunking_config.get("parser_config") or {}),
+        }
     for task in parse_task_array:
         hasher = xxhash.xxh64()
         for field in sorted(chunking_config.keys()):

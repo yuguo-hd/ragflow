@@ -763,6 +763,12 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       permissions: 'Permissions',
       embeddingModel: 'Embedding model',
       chunkTokenNumber: 'Recommended chunk size',
+      oversizeChunkFactor: 'Long segment split factor',
+      oversizeChunkFactorDescription:
+        'Split a segment when its token count reaches the recommended chunk size multiplied by this factor.',
+      oversizeOverlapRatio: 'Long segment overlap ratio',
+      oversizeOverlapRatioDescription:
+        'Fraction of the recommended chunk size to overlap between windows. Use 0 for no overlap.',
       chunkTokenNumberMessage: 'Chunk token number for text is required',
       embeddingModelTip:
         'The default embedding model used by the dataset. Once the dataset has chunks, when switching the embedding model, the system randomly samples a few chunks for a compatibility check, re-embeds them with the new embedding model, and computes cosine similarity between the new and old vectors. Switching is allowed only when the average similarity of the sample is ≥ 0.9. Otherwise, you must delete all chunks in the dataset before you can change it.',

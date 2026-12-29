@@ -38,6 +38,30 @@ from api.db import FileType
 from common.constants import RetCode
 
 
+def test_oversize_chunk_config_defaults_and_overrides():
+    defaults = ParserConfig()
+    assert defaults.oversize_chunk_factor == 1.5
+    assert defaults.oversize_overlap_ratio == 0.125
+    request = UpdateDocumentReq(parser_config={"oversize_chunk_factor": 2, "oversize_overlap_ratio": 0})
+    assert request.parser_config.oversize_chunk_factor == 2
+    assert request.parser_config.oversize_overlap_ratio == 0
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"oversize_chunk_factor": 0.9},
+        {"oversize_chunk_factor": float("inf")},
+        {"oversize_overlap_ratio": -0.01},
+        {"oversize_overlap_ratio": 1},
+        {"oversize_overlap_ratio": float("nan")},
+    ],
+)
+def test_oversize_chunk_config_rejects_invalid_factors(config):
+    with pytest.raises(ValidationError):
+        ParserConfig.model_validate(config)
+
+
 def test_rest_api_page_size_rejects_values_above_100():
     assert validate_rest_api_page_size(REST_API_MAX_PAGE_SIZE) == REST_API_MAX_PAGE_SIZE
     with pytest.raises(ValueError, match="page_size must be less than or equal to 100"):

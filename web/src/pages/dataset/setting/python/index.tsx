@@ -54,6 +54,8 @@ export default function DatasetSettings() {
       parser_config: {
         layout_recognize: DocumentType.DeepDOC,
         chunk_token_num: 512,
+        oversize_chunk_factor: 1.5,
+        oversize_overlap_ratio: 0.125,
         delimiter: `\n`,
         enable_children: false,
         children_delimiter: `\n`,

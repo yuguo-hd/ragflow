@@ -65,6 +65,8 @@ interface Parserconfig {
   auto_questions: number;
   children_delimiter: string;
   chunk_token_num: number;
+  oversize_chunk_factor?: number;
+  oversize_overlap_ratio?: number;
   delimiter: string;
   from_page?: number;
   to_page?: number;

@@ -32,6 +32,7 @@ from common.token_utils import num_tokens_from_string
 
 # Re-exported below for backwards compatibility; the canonical parser lives
 # in ``rag.nlp.delim``.
+from rag.nlp._oversize import split_oversize_paragraph
 from rag.nlp.delim import (
     DEFAULT_DELIMITER,
     compile_delimiter_pattern,
@@ -1530,11 +1531,12 @@ def merge_paragraphs(paragraphs, token_size, strategy=MergeStrategy.OVER_CAP, si
       spurious newline is synthesized — Python parity with the Go TokenChunker,
       #20276).
     * **Custom (backtick-wrapped) delimiters are dropped.** When the delimiter
-      field contains a backtick-wrapped token, every segment becomes its own
-      chunk and the delimiter text is not retained.
+      field contains a backtick-wrapped token, the delimiter text is dropped
+      and the resulting segments skip greedy grouping.
     * **``token_size`` is a soft target + merge strategy.** There is no
-      atom-split: a paragraph larger than ``token_size`` stands alone as its own
-      chunk and is truncated later by the model layer.
+      atom-split in the grouping step: a paragraph larger than ``token_size``
+      forms its own group. The naive template can apply its oversized-window
+      fallback before grouping.
     * **Default strategy is ``OVER_CAP``.** A migration that needs the old
       strict behaviour can opt into ``UNDER_CAP``.
     * **``OVER_CAP`` has no hard cap** (the model layer truncates oversize
@@ -1547,25 +1549,8 @@ def merge_paragraphs(paragraphs, token_size, strategy=MergeStrategy.OVER_CAP, si
     return [[paragraphs[i] for i in g] for g in groups]
 
 
-def _reconstruct_text_chunk(paragraphs, group):
-    """Rebuild a chunk string from a ``merge_paragraphs`` group, re-attaching
-    ``pos`` (PDF coordinate tag) per the historical caller convention: append
-    ``pos`` to a paragraph when it is not already present in the running text.
-    """
-    text = ""
-    for idx in group:
-        ptext, ppos = paragraphs[idx]
-        new_text = text + ptext
-        if ppos and ptext.find(ppos) < 0 and new_text.find(ppos) < 0:
-            new_text += ppos
-        text = new_text
-    return text
-
-
-def _reconstruct_image_chunk(paragraphs, group):
-    """Like ``_reconstruct_text_chunk`` but also concatenates the image of every
-    merged paragraph (mirrors the previous ``concat_img`` dedupe behaviour).
-    """
+def _reconstruct_naive_chunk(paragraphs, group):
+    """Join grouped text, attaching PDF positions and combining associated images."""
     text = ""
     image = None
     for idx in group:
@@ -1627,141 +1612,83 @@ def _split_segments_retain_delimiter(sec, dels):
     return segs
 
 
-def naive_merge(sections: str | list, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, overlapped_percent=0, strategy=MergeStrategy.OVER_CAP):
-    """Split sections into chunks. Chunking contract: see ``merge_paragraphs`` (refs #17799)."""
+def _merge_naive_sections(sections, chunk_token_num, delimiter, overlapped_percent, strategy, oversize, oversize_sections=None):
+    """Group normal paragraphs and emit oversized windows independently."""
+    dels = compile_delimiter_pattern(parse_delimiter_field(delimiter))
+    has_custom = has_wrapped_delimiter(delimiter)
+    chunks = []
+    paragraphs = []
+
+    def flush_paragraphs():
+        if not paragraphs:
+            return
+        groups = _merge_paragraph_groups([p[0] for p in paragraphs], chunk_token_num, strategy, num_tokens_from_string, overlapped_percent)
+        normal_chunks = [_reconstruct_naive_chunk(paragraphs, group) for group in groups]
+        texts = _apply_overlap_unconditional([text for text, _ in normal_chunks], overlapped_percent)
+        chunks.extend((text, img) for text, (_, img) in zip(texts, normal_chunks, strict=True))
+        paragraphs.clear()
+
+    for section_index, (raw_text, pos, image) in enumerate(sections):
+        text = normalize_text_newlines(raw_text or "")
+        if has_custom:
+            segments = re.split(f"({dels})", text, flags=re.DOTALL) if dels else [text]
+            segments = [segment for segment in segments if segment and not (dels and re.fullmatch(dels, segment))]
+        else:
+            segments = _split_segments_retain_delimiter(text, dels)
+
+        for index, segment in enumerate(segments):
+            if oversize is not None and (oversize_sections is None or section_index in oversize_sections):
+                windows = split_oversize_paragraph(segment, pos, chunk_token_num, *oversize)
+                if windows:
+                    flush_paragraphs()
+                    chunks.extend((window, image) for window in windows)
+                    continue
+
+            paragraph = ("\n" if has_custom or index == 0 else "") + segment
+            if has_custom:
+                local_pos = pos if num_tokens_from_string(paragraph) >= 8 else ""
+                chunks.append((paragraph + (local_pos if local_pos not in paragraph else ""), image))
+            else:
+                paragraphs.append((paragraph, pos, image))
+
+    flush_paragraphs()
+    return chunks
+
+
+def naive_merge(
+    sections: str | list,
+    chunk_token_num=128,
+    delimiter=DEFAULT_DELIMITER,
+    overlapped_percent=0,
+    strategy=MergeStrategy.OVER_CAP,
+    *,
+    oversize=None,
+    oversize_sections=None,
+):
+    """Split text into chunks, with optional overlapping windows for oversized paragraphs."""
     if not sections:
         return []
     if isinstance(sections, str):
         sections = [sections]
-    if isinstance(sections[0], str):
-        sections = [(s, "") for s in sections]
-    # Normalize line endings so delimiter ``\n`` matches ``\r\n`` and standalone ``\r``.
-    sections = [(normalize_text_newlines(s), pos) for s, pos in sections]
-
-    # Parse the delimiter field once, via the canonical helper (#17383).
-    # `has_custom` means the field contains a backtick-wrapped token — the
-    # historical signal that chunk_token_num should be bypassed: each segment is
-    # its own chunk.
-    parsed_dels = parse_delimiter_field(delimiter)
-    has_custom = has_wrapped_delimiter(delimiter)
-    if has_custom:
-        # Custom delimiters ignore chunk_token_num: each segment is its own chunk.
-        custom_pattern = compile_delimiter_pattern(parsed_dels)
-        cks = []
-        for sec, pos in sections:
-            split_sec = re.split(r"(%s)" % custom_pattern, sec, flags=re.DOTALL) if custom_pattern else [sec]
-            for sub_sec in split_sec:
-                if not sub_sec:
-                    continue
-                if custom_pattern and re.fullmatch(custom_pattern, sub_sec):
-                    continue
-                text = "\n" + sub_sec
-                local_pos = pos
-                if num_tokens_from_string(text) < 8:
-                    local_pos = ""
-                if local_pos and text.find(local_pos) < 0:
-                    text += local_pos
-                cks.append(text)
-        return cks
-
-    # Default path: split every section on the delimiter into paragraphs,
-    # retaining each bare delimiter by attaching it to the paragraph that
-    # precedes it (#20276 Python parity with the Go TokenChunker). A paragraph
-    # is the text up to and including the delimiter that ends it; the final
-    # paragraph carries no trailing delimiter. Concatenating the emitted chunks
-    # therefore reproduces the source exactly, instead of dropping sentence
-    # punctuation (e.g. `。；！？` / `.` / `!`) and synthesizing spurious "\n".
-    #
-    # Only the first paragraph of each section is prefixed with "\n" so that the
-    # paragraph break between original sections survives; within a section the
-    # retained delimiter already separates the pieces, so no extra newline is
-    # injected. Bare delimiters are kept; custom (backtick-wrapped) delimiters
-    # are dropped by the `has_custom` branch above.
-    dels = compile_delimiter_pattern(parsed_dels)
-    paragraphs = []  # list of (text, pos)
-    for sec_idx, (sec, pos) in enumerate(sections):
-        if not dels:
-            # Empty delimiter: size-only mode. The whole section is one
-            # paragraph; every section keeps its leading "\n" so the
-            # inter-section separation survives (matches naive_merge_with_images).
-            paragraphs.append(("\n" + sec, pos))
-            continue
-        for j, ptext in enumerate(_split_segments_retain_delimiter(sec, dels)):
-            prefix = "\n" if j == 0 else ""
-            paragraphs.append((prefix + ptext, pos))
-
-    groups = _merge_paragraph_groups([p[0] for p in paragraphs], chunk_token_num, strategy, num_tokens_from_string, overlapped_percent)
-    cks = [_reconstruct_text_chunk(paragraphs, g) for g in groups]
-    logging.debug("naive_merge: %d sections -> %d chunks (delimiter=%r)", len(sections), len(cks), delimiter)
-    return _apply_overlap_unconditional(cks, overlapped_percent)
+    sections_with_images = [(section, "", None) if isinstance(section, str) else (*section, None) for section in sections]
+    chunks = _merge_naive_sections(sections_with_images, chunk_token_num, delimiter, overlapped_percent, strategy, oversize, oversize_sections)
+    return [text for text, _ in chunks]
 
 
-def naive_merge_with_images(texts, images, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, overlapped_percent=0, strategy=MergeStrategy.OVER_CAP):
-    """Split texts (with images) into chunks. Chunking contract: see ``merge_paragraphs`` (refs #17799)."""
+def naive_merge_with_images(
+    texts, images, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, overlapped_percent=0, strategy=MergeStrategy.OVER_CAP, *, oversize=None
+):
+    """Split text into chunks while keeping its associated images."""
     if not texts or len(texts) != len(images):
         return [], []
-
-    # Parse the delimiter field once, via the canonical helper (#17383).
-    # See ``naive_merge`` for the ``has_custom`` rationale.
-    parsed_dels = parse_delimiter_field(delimiter)
-    has_custom = has_wrapped_delimiter(delimiter)
-    if has_custom:
-        # Custom delimiters ignore chunk_token_num: each segment is its own chunk.
-        custom_pattern = compile_delimiter_pattern(parsed_dels)
-        cks, result_images = [], []
-        for text, image in zip(texts, images):
-            text_str = text[0] if isinstance(text, tuple) else text
-            if text_str is None:
-                text_str = ""
-            text_str = normalize_text_newlines(text_str)
-            text_pos = text[1] if isinstance(text, tuple) and len(text) > 1 else ""
-            split_sec = re.split(r"(%s)" % custom_pattern, text_str) if custom_pattern else [text_str]
-            for sub_sec in split_sec:
-                if not sub_sec:
-                    continue
-                if custom_pattern and re.fullmatch(custom_pattern, sub_sec):
-                    continue
-                text_seg = "\n" + sub_sec
-                local_pos = text_pos
-                if num_tokens_from_string(text_seg) < 8:
-                    local_pos = ""
-                if local_pos and text_seg.find(local_pos) < 0:
-                    text_seg += local_pos
-                cks.append(text_seg)
-                result_images.append(image)
-        return cks, result_images
-
-    # Default path: split every text on the delimiter into paragraphs,
-    # retaining each bare delimiter (lossless — #20276 Python parity). Only the
-    # first paragraph of each text is prefixed with "\n"; the retained
-    # delimiter already separates pieces within a text, so no extra newline is
-    # synthesized. Images of merged paragraphs are concatenated; no atom-split.
-    dels = compile_delimiter_pattern(parsed_dels)
-    paragraphs = []  # list of (text, pos, image)
-    for text, image in zip(texts, images):
-        # if text is tuple, unpack it
+    sections = []
+    for text, image in zip(texts, images, strict=True):
         if isinstance(text, tuple):
-            text_str = text[0] if text[0] is not None else ""
-            text_pos = text[1] if len(text) > 1 else ""
+            sections.append((text[0], text[1] if len(text) > 1 else "", image))
         else:
-            text_str = text or ""
-            text_pos = ""
-        text_str = normalize_text_newlines(text_str)
-        if not dels:
-            paragraphs.append(("\n" + text_str, text_pos, image))
-            continue
-        for j, ptext in enumerate(_split_segments_retain_delimiter(text_str, dels)):
-            prefix = "\n" if j == 0 else ""
-            paragraphs.append((prefix + ptext, text_pos, image))
-
-    groups = _merge_paragraph_groups([p[0] for p in paragraphs], chunk_token_num, strategy, num_tokens_from_string, overlapped_percent)
-    cks, result_images = [], []
-    for g in groups:
-        text, image = _reconstruct_image_chunk(paragraphs, g)
-        cks.append(text)
-        result_images.append(image)
-    logging.debug("naive_merge_with_images: %d texts -> %d chunks (delimiter=%r)", len(texts), len(cks), delimiter)
-    return _apply_overlap_unconditional(cks, overlapped_percent), result_images
+            sections.append((text, "", image))
+    chunks = _merge_naive_sections(sections, chunk_token_num, delimiter, overlapped_percent, strategy, oversize)
+    return [text for text, _ in chunks], [image for _, image in chunks]
 
 
 def docx_question_level(p, bull=-1):

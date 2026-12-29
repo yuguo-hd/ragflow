@@ -31,7 +31,7 @@ from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 from api.constants import DATASET_NAME_LIMIT, FILE_NAME_LEN_LIMIT
 from api.db import FileType
 from api.utils.pagination_utils import validate_rest_api_page_size
-from common.constants import RetCode
+from common.constants import DEFAULT_OVERSIZE_CHUNK_FACTOR, DEFAULT_OVERSIZE_OVERLAP_RATIO, RetCode
 
 
 def _is_list_annotation(annotation: Any) -> bool:
@@ -438,6 +438,8 @@ class ParserConfig(Base):
     auto_keywords: Annotated[int, Field(default=0, ge=0, le=32)]
     auto_questions: Annotated[int, Field(default=0, ge=0, le=10)]
     chunk_token_num: Annotated[int, Field(default=512, ge=1, le=2048)]
+    oversize_chunk_factor: Annotated[float, Field(default=DEFAULT_OVERSIZE_CHUNK_FACTOR, ge=1, allow_inf_nan=False)]
+    oversize_overlap_ratio: Annotated[float, Field(default=DEFAULT_OVERSIZE_OVERLAP_RATIO, ge=0, lt=1, allow_inf_nan=False)]
     delimiter: Annotated[str, Field(default="\n", min_length=1)]
     graphrag: Annotated[GraphragConfig, Field(default_factory=lambda: GraphragConfig(use_graphrag=False))]
     html4excel: Annotated[bool, Field(default=False)]

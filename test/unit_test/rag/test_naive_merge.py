@@ -32,8 +32,9 @@ import re
 
 import pytest
 
+from common.token_utils import num_tokens_from_string
 from rag import nlp
-from rag.nlp import naive_merge, naive_merge_with_images, MergeStrategy
+from rag.nlp import MergeStrategy, naive_merge, naive_merge_with_images
 
 DEFAULT_DELIMITER = "\n!?。；！？"
 
@@ -59,6 +60,55 @@ def _tok(s):
 
 def _nonempty(chunks):
     return [c for c in chunks if c.strip()]
+
+
+def test_oversize_windows_trigger_at_768_and_overlap_by_64_tokens():
+    below_threshold = "123" * 767
+    assert naive_merge(below_threshold, 512, "\n", oversize=(1.5, 0.125)) == ["\n" + below_threshold]
+
+    # The tokenizer groups consecutive digits in threes.
+    text = "".join(f"{number:03d}" for number in range(768))
+    chunks = naive_merge(text, 512, "\n", oversize=(1.5, 0.125))
+    assert chunks == [text[: 512 * 3], text[448 * 3 :]]
+    assert [num_tokens_from_string(chunk) for chunk in chunks] == [512, 320]
+
+
+def test_oversize_factors_keep_exact_integer_threshold_and_overlap():
+    text = "".join(f"{number:03d}" for number in range(110))
+    chunks = naive_merge(text, 100, "\n", oversize=(1.1, 0.29))
+    assert chunks == [text[:300], text[213:]]
+
+
+def test_oversize_windows_keep_custom_boundaries_and_use_their_own_overlap():
+    text = "123" * 12 + "|||" + "456" * 12
+    chunks = naive_merge(f"start---{text}---end", 8, "`---`", 50, oversize=(1.5, 0))
+    assert chunks[0] == "\nstart"
+    assert "".join(chunks[1:-1]) == text
+    assert all(num_tokens_from_string(chunk) <= 8 for chunk in chunks[1:-1])
+    assert chunks[-1] == "\nend"
+
+
+def test_oversize_windows_prefer_sentence_boundary_to_later_whitespace():
+    text = "123" * 12 + "。 " + "456" * 100
+    chunks = naive_merge(text, 16, "\n", oversize=(1.5, 0))
+    assert chunks[0] == "123" * 12 + "。"
+    assert "".join(chunks) == text
+
+
+def test_oversize_windows_preserve_unicode_with_small_windows():
+    text = "中文😀ABC👨‍👩‍👦"
+    chunks = naive_merge(text, 1, "\n", oversize=(1.5, 0.99))
+    assert "".join(chunks) == text
+    assert all(len(chunk) == 1 or num_tokens_from_string(chunk) <= 1 for chunk in chunks)
+
+
+def test_oversize_windows_preserve_image_and_position():
+    image = object()
+    text = "123" * 24
+    position = "@@1\t2\t3\t4\t5##"
+    chunks, images = naive_merge_with_images([(text + position, position)], [image], 12, "\n", oversize=(1.5, 0.25))
+    assert chunks == [text[:36] + position, text[27:63] + position, text[54:] + position]
+    assert images == [image, image, image]
 
 
 # --------------------------------------------------------------------------- #

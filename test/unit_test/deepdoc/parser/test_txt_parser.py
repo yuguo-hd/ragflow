@@ -106,3 +106,12 @@ def test_keep_delimiters_preserves_delimiter(monkeypatch):
 
 def test_empty_text_returns_empty():
     assert RAGFlowTxtParser.parser_txt("", chunk_token_num=128) == []
+
+
+def test_group_sizes_distinguish_merged_and_original_paragraphs(monkeypatch):
+    monkeypatch.setattr(nlp_mod, "num_tokens_from_string", _fake_word_tokens)
+    text = "one two three|four five six|one two three four five six"
+    assert RAGFlowTxtParser.parser_txt(text, chunk_token_num=4, delimiter="|", include_group_size=True) == [
+        ["one two three\nfour five six", "", 2],
+        ["one two three four five six", "", 1],
+    ]

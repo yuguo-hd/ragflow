@@ -1,6 +1,8 @@
 export interface IChangeParserConfigRequestBody {
   pages?: number[][];
   chunk_token_num?: number;
+  oversize_chunk_factor?: number;
+  oversize_overlap_ratio?: number;
   layout_recognize?: string;
   task_page_size?: number;
   delimiter?: string;

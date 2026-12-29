@@ -91,8 +91,17 @@ async def test_compose_answer_after_graph_initialization(mode, has_evidence, abs
 
 
 @pytest.mark.asyncio
-async def test_high_answer_uses_original_question_language(composition_dependencies):
-    original = "安靠智能的董事会组成"
+@pytest.mark.parametrize(
+    "original,language_instruction",
+    [
+        ("安靠智能董事会组成情况?", "Write the entire answer in Chinese, following the script of the original question."),
+        ("安靠智能董事會組成情況？", "Write the entire answer in Chinese, following the script of the original question."),
+        ("安靠智能的董事会组成", "Write the entire answer in language code zh-cn."),
+        ("安靠智能 이사회는 어떻게 구성돼 있나요?", "Write the entire answer in language code ko."),
+        ("安靠智能の取締役会の構成は？", 'Use the language of the "Original question" for the entire answer.'),
+    ],
+)
+async def test_high_answer_uses_original_question_language(composition_dependencies, original, language_instruction):
     rewritten = "What is the composition of the board of directors of Anrui Intelligent (安靠智能)?"
     model = FakeChatModel()
     tools = SimpleNamespace(
@@ -114,7 +123,7 @@ async def test_high_answer_uses_original_question_language(composition_dependenc
     await agentic_rag_graph._compose_answer_from_evidence(state, tools, token_queue, {})
 
     assert 'The user\'s actual request is the "Original question"' in model.system
-    assert model.system.endswith("Default answer language: Write the entire answer in language code zh-cn.")
+    assert model.system.endswith(f"Default answer language: {language_instruction}")
     content = model.messages[0]["content"]
     assert content.startswith(f"Question rewritten for retrieval:\n{rewritten}\n")
     assert content.endswith(f"Original question:\n{original}")

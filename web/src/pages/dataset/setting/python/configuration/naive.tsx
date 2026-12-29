@@ -7,6 +7,7 @@ import { DelimiterFormField } from '@/components/delimiter-form-field';
 import { ExcelToHtmlFormField } from '@/components/excel-to-html-form-field';
 import { LayoutRecognizeFormField } from '@/components/layout-recognize-form-field';
 import { MaxTokenNumberFormField } from '@/components/max-token-number-from-field';
+import { OversizeChunkFields } from '@/components/oversize-chunk-fields';
 import {
   ConfigurationFormContainer,
   MainContainer,
@@ -36,6 +37,7 @@ export function NaiveConfiguration() {
           numberInputTestId="ds-settings-parser-recommended-chunk-size-input"
         ></MaxTokenNumberFormField>
         <OverlappedPercent />
+        <OversizeChunkFields />
         <DelimiterFormField></DelimiterFormField>
         <ChildrenDelimiterForm />
         <ImageContextWindow />

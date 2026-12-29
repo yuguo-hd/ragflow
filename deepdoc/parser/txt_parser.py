@@ -29,12 +29,12 @@ from rag.nlp.delim import (
 
 
 class RAGFlowTxtParser:
-    def __call__(self, fnm, binary=None, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, keep_delimiters=False):
+    def __call__(self, fnm, binary=None, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, keep_delimiters=False, *, include_group_size=False):
         txt = get_text(fnm, binary)
-        return self.parser_txt(txt, chunk_token_num, delimiter, keep_delimiters)
+        return self.parser_txt(txt, chunk_token_num, delimiter, keep_delimiters, include_group_size=include_group_size)
 
     @classmethod
-    def parser_txt(cls, txt, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, keep_delimiters=False):
+    def parser_txt(cls, txt, chunk_token_num=128, delimiter=DEFAULT_DELIMITER, keep_delimiters=False, *, include_group_size=False):
         if not isinstance(txt, str):
             raise TypeError("txt type should be str!")
         txt = normalize_text_newlines(txt)
@@ -54,6 +54,8 @@ class RAGFlowTxtParser:
             # no boundary (e.g. txt with '`#`' never splits).
             cks = [sec for sec in secs if sec and not (dels and re.fullmatch(dels, sec))]
             logging.debug("parser_txt: %d sections -> %d chunks (custom delimiter, no merge)", len(secs), len(cks))
+            if include_group_size:
+                return [[c, "", 1] for c in cks]
             return [[c, ""] for c in cks]
         paragraphs = []
         for index, sec in enumerate(secs):
@@ -66,9 +68,11 @@ class RAGFlowTxtParser:
             paragraphs.append(sec)
 
         # Group delimiter-split paragraphs with the OVER_CAP merge strategy: no
-        # atom-split, delimiter text never enters a chunk. A paragraph larger
-        # than chunk_token_num stands alone; the model layer truncates it.
+        # atom-split here. The naive template uses the group sizes to distinguish
+        # a long source paragraph from a group of shorter ones.
         groups = merge_paragraphs(paragraphs, chunk_token_num, MergeStrategy.OVER_CAP)
         cks = ["\n".join(g) for g in groups]
         logging.debug("parser_txt: %d sections -> %d chunks (chunk_token_num=%d)", len(secs), len(cks), chunk_token_num)
+        if include_group_size:
+            return [[text, "", len(group)] for text, group in zip(cks, groups, strict=True)]
         return [[c, ""] for c in cks]

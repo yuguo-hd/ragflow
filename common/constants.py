@@ -120,6 +120,10 @@ class ConnectorTaskType(StrEnum):
     PRUNE = "prune"
 
 
+DEFAULT_OVERSIZE_CHUNK_FACTOR = 1.5
+DEFAULT_OVERSIZE_OVERLAP_RATIO = 0.125
+
+
 class ParserType(StrEnum):
     PRESENTATION = "presentation"
     LAWS = "laws"

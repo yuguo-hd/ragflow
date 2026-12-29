@@ -185,12 +185,8 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
     else:
         # Keep the "@@" coordinate tag in the section text; it is extracted by
         # crop() and stripped by remove_tag() downstream in tokenize_chunks.
-        # Pass "" for the legacy layoutno slot so naive_merge's
-        # _reconstruct_text_chunk does not append a stray layout number to the
-        # chunk text. hierarchical_merge drops layoutno the same way (it keeps
-        # only the text), so the two branches stay consistent and the fix
-        # changes nothing in the displayed chunk text except restoring the lost
-        # highlight.
+        # Pass an empty position so naive_merge keeps the layout number out of
+        # the chunk text, as hierarchical_merge does above.
         chunks = naive_merge([(t, "") for t, _ in sections], parser_config.get("chunk_token_num", 256), parser_config.get("delimiter", "\n。；！？"))
 
     # is it English

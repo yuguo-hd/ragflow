@@ -43,7 +43,7 @@ from api.db.joint_services.tenant_model_service import (
     resolve_model_config,
 )
 from api.db.services.llm_service import LLMBundle
-from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
+from common.constants import DEFAULT_OVERSIZE_CHUNK_FACTOR, DEFAULT_OVERSIZE_OVERLAP_RATIO, MAXIMUM_PAGE_NUMBER, LLMType
 from common.float_utils import normalize_overlapped_percent
 from common.parser_config_utils import has_mineru_options, is_tenant_model_id, normalize_layout_recognizer
 from common.text_utils import normalize_arabic_presentation_forms
@@ -1136,12 +1136,7 @@ def load_from_xml_v2(baseURI, rels_item_xml):
 
 
 def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang="Chinese", callback=None, **kwargs):
-    """
-    Supported file formats are docx, pdf, excel, txt.
-    This method apply the naive ways to chunk files.
-    Successive text will be sliced into pieces using 'delimiter'.
-    Next, these successive pieces are merge into chunks whose token number is no more than 'Max token number'.
-    """
+    """Parse by file format and chunk ordinary text using delimiters and token budgets."""
     urls = set()
     url_res = []
 
@@ -1161,6 +1156,11 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
     table_context_size = max(0, int(parser_config.get("table_context_size", 0) or 0))
     image_context_size = max(0, int(parser_config.get("image_context_size", 0) or 0))
     overlapped_percent = normalize_overlapped_percent(parser_config.get("overlapped_percent", 0))
+    oversize = (
+        parser_config.get("oversize_chunk_factor", DEFAULT_OVERSIZE_CHUNK_FACTOR),
+        parser_config.get("oversize_overlap_ratio", DEFAULT_OVERSIZE_OVERLAP_RATIO),
+    )
+    oversize_sections = None
 
     doc = {"docnm_kwd": filename, "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
     doc["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(doc["title_tks"])
@@ -1351,7 +1351,9 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
 
     elif re.search(r"\.(txt|py|js|java|c|cpp|h|php|go|ts|sh|cs|kt|sql)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
-        sections = TxtParser()(filename, binary, parser_config.get("chunk_token_num", 128), parser_config.get("delimiter", DEFAULT_DELIMITER))
+        parsed = TxtParser()(filename, binary, parser_config.get("chunk_token_num", 128), parser_config.get("delimiter", DEFAULT_DELIMITER), include_group_size=True)
+        oversize_sections = {index for index, (_, _, group_size) in enumerate(parsed) if group_size == 1}
+        sections = [(text, pos) for text, pos, _ in parsed]
         sections = _normalize_section_text_for_rtl_presentation_forms(sections)
         logging.info("TxtParser produced %d sections for %s", len(sections), filename)
         callback(0.8, "Finish parsing.")
@@ -1516,10 +1518,19 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_PAGE_NUMBER, lang=
                 section_images = None
 
         if section_images:
-            chunks, images = naive_merge_with_images(sections, section_images, int(parser_config.get("chunk_token_num", 128)), parser_config.get("delimiter", DEFAULT_DELIMITER), overlapped_percent)
+            chunks, images = naive_merge_with_images(
+                sections, section_images, int(parser_config.get("chunk_token_num", 128)), parser_config.get("delimiter", DEFAULT_DELIMITER), overlapped_percent, oversize=oversize
+            )
             res.extend(tokenize_chunks_with_images(chunks, doc, is_english, images, child_delimiters_pattern=child_deli, language=lang))
         else:
-            chunks = naive_merge(sections, int(parser_config.get("chunk_token_num", 128)), parser_config.get("delimiter", DEFAULT_DELIMITER), overlapped_percent)
+            chunks = naive_merge(
+                sections,
+                int(parser_config.get("chunk_token_num", 128)),
+                parser_config.get("delimiter", DEFAULT_DELIMITER),
+                overlapped_percent,
+                oversize=oversize,
+                oversize_sections=oversize_sections,
+            )
 
             text_chunks = tokenize_chunks(chunks, doc, is_english, pdf_parser, child_delimiters_pattern=child_deli, language=lang)
             res.extend(merge_chunks_by_reading_order(pdf_media_chunks, text_chunks))
